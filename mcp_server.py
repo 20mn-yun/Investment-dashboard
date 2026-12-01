@@ -754,9 +754,73 @@ def get_market_views(source: str = "", id: str = "") -> dict:
     return {"ok": True, "sources": out}
 
 
+RV_SOURCE_KO = {"김경민": "kimkyungmin", "김학렬": "kimhakryul", "빠숑": "kimhakryul", "월부": "wolbu", "너나위": "wolbu",
+                "월급쟁이부자들": "wolbu", "기타": "etc"}
+RV_SOURCES = ("kimkyungmin", "kimhakryul", "wolbu", "etc")
+
+
+def _rv_source(source):
+    """부동산 화자 → 저장용 키(re_ 접두어). 목록 밖이면 None"""
+    s = (source or "").strip()
+    s = RV_SOURCE_KO.get(s, s.lower())
+    if s.startswith("re_"):
+        s = s[3:]
+    return f"re_{s}" if s in RV_SOURCES else None
+
+
+@mcp.tool
+def save_realestate_view(source: str, date: str, program: str, one_line: str, impact: str, comments: list[dict], full_md: str) -> dict:
+    """부동산시황 정리 저장(대시보드 '부동산시황 정리' 탭). source 는 kimkyungmin|kimhakryul|wolbu|etc (한글 김경민/김학렬/빠숑/월부/너나위/월급쟁이부자들/기타도 허용).
+    목록에 없는 화자는 etc 로 넣고 program 에 채널·화자명을 적는다. date=방송일 YYYY-MM-DD, program=채널·영상명(30자 안쪽 권장), one_line=한 줄 요약,
+    impact=우리 매수 조건에 미치는 영향(마크다운), comments=[{name, level, comment}] 지역·주제별 발언(각 300자 이하),
+    full_md=정리 전문(마크다운, 영상 링크·교차확인 포함). 같은 source·date·program 이면 덮어쓴다."""
+    require_allowed_email()
+    src = _rv_source(source)
+    if not src:
+        return {"ok": False, "error": "bad_request", "message": f"source 는 {'|'.join(RV_SOURCES)} 중 하나 (한글 {'/'.join(RV_SOURCE_KO)} 허용)"}
+    body = {"source": src, "date": (date or "").strip(), "program": program or "", "one_line": one_line or "", "buy_plan": impact or "",
+            "comments": comments or [], "full_md": full_md or ""}
+    d, err = _api("/api/market-views", timeout=30, method="POST", body=body)
+    if err:
+        return err
+    it = d.get("item") or {}
+    log.info("save_realestate_view id=%s bytes=%d", it.get("id"), len(full_md or ""))
+    return {"ok": True, "id": it.get("id"), "source": it.get("source"), "date": it.get("date"), "program": it.get("program"),
+            "saved_at": it.get("saved_at"), "bytes": len(full_md or "")}
+
+
+@mcp.tool
+def get_realestate_views(source: str = "", id: str = "") -> dict:
+    """부동산시황 정리 읽기. id 를 주면 그 항목 전체(full_md 포함). 없으면 화자별 최신 정리(full_md 제외)와 지난 방송 목록.
+    source(kimkyungmin|kimhakryul|wolbu|etc, 한글 허용)로 한 화자만. buy_plan 칸이 '우리 조건에 미치는 영향'이다. 삭제는 delete_market_view."""
+    require_allowed_email()
+    if (id or "").strip():
+        d, err = _api("/api/market-views/item", {"id": id.strip()}, timeout=15)
+        if err:
+            return err
+        return {"ok": True, "item": d.get("item")}
+    src = ""
+    if (source or "").strip():
+        src = _rv_source(source)
+        if not src:
+            return {"ok": False, "error": "bad_request", "message": f"source 는 {'|'.join(RV_SOURCES)} 중 하나 (한글 허용)"}
+    d, err = _api("/api/market-views", {"category": "realestate"}, timeout=15)
+    if err:
+        return err
+    out = []
+    for s in d.get("sources") or []:
+        if src and s.get("key") != src:
+            continue
+        latest = dict(s["latest"]) if s.get("latest") else None
+        if latest:
+            latest.pop("full_md", None)
+        out.append({"key": s.get("key"), "label": s.get("label"), "latest": latest, "history": s.get("history") or []})
+    return {"ok": True, "category": "realestate", "sources": out}
+
+
 @mcp.tool
 def delete_market_view(id: str) -> dict:
-    """주식시황 정리 1건 삭제. id 는 get_market_views 결과의 id (예 alsangmu_2026-11-22_지표추적자)."""
+    """주식시황·부동산시황 정리 1건 삭제. id 는 get_market_views·get_realestate_views 결과의 id (예 alsangmu_2026-11-22_지표추적자, re_wolbu_2026-12-01_월부TV)."""
     require_allowed_email()
     d, err = _api("/api/market-views", {"id": (id or "").strip()}, timeout=15, method="DELETE")
     if err:

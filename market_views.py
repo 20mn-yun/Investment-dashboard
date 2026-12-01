@@ -1,5 +1,7 @@
-"""주식시황 정리: 방송(알상무·안물라·윤지호) 시황 정리를 항목 1건 = 파일 1개로 저장 (Cowork 대화 → MCP save_market_view).
+"""주식시황·부동산시황 정리: 방송 시황 정리를 항목 1건 = 파일 1개로 저장 (Cowork 대화 → MCP save_market_view / save_realestate_view).
 
+분류(category): stock = 주식시황(알상무·안물라·윤지호), realestate = 부동산시황(김경민·김학렬·월부·기타, 키는 re_ 접두어).
+부동산 항목은 buy_plan 칸에 '우리 매수 조건에 미치는 영향'을 담는다(저장 형식은 같고 화면 소제목만 다름).
 저장: market_views/<id>.json, id = <source>_<YYYY-MM-DD>_<program slug>. 같은 id 는 덮어쓴다.
 """
 import json
@@ -13,9 +15,11 @@ import watchlist as watchlist_store
 _BD = os.path.dirname(os.path.abspath(__file__))
 VIEWS_DIR = os.path.join(_BD, "market_views")
 SOURCES = [("alsangmu", "알상무"), ("anmulla", "안물라"), ("yoonjiho", "윤지호")]
-SOURCE_KEYS = [k for k, _ in SOURCES]
+RE_SOURCES = [("re_kimkyungmin", "김경민"), ("re_kimhakryul", "김학렬"), ("re_wolbu", "월부(너나위)"), ("re_etc", "기타")]
+CATEGORIES = {"stock": SOURCES, "realestate": RE_SOURCES}
+SOURCE_KEYS = [k for srcs in CATEGORIES.values() for k, _ in srcs]
 HISTORY_MAX = 60
-ID_RE = re.compile(r"^(alsangmu|anmulla|yoonjiho)_\d{4}-\d{2}-\d{2}_[0-9A-Za-z가-힣]{1,30}$")
+ID_RE = re.compile(r"^(" + "|".join(re.escape(k) for k in SOURCE_KEYS) + r")_\d{4}-\d{2}-\d{2}_[0-9A-Za-z가-힣]{1,30}$")
 _lock = threading.Lock()
 
 
@@ -114,11 +118,13 @@ def _all():
     return out
 
 
-def overview():
+def overview(category="stock"):
+    if category not in CATEGORIES:
+        raise ValueError(f"category 는 {'|'.join(CATEGORIES)} 중 하나")
     items = _all()
     out = []
-    for key, label in SOURCES:
+    for key, label in CATEGORIES[category]:
         rows = sorted([i for i in items if i.get("source") == key], key=lambda i: (i.get("date") or "", i.get("saved_at") or ""), reverse=True)
         out.append({"key": key, "label": label, "latest": rows[0] if rows else None,
                     "history": [{k: i.get(k) for k in ("id", "date", "program", "one_line", "saved_at")} for i in rows[:HISTORY_MAX]]})
-    return {"sources": out}
+    return {"category": category, "sources": out}

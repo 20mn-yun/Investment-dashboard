@@ -2282,7 +2282,11 @@ def stock_notes_list():
 # ===== 주식시황 정리 (market_views) =====
 @app.route("/api/market-views", methods=["GET"])
 def market_views_overview_api():
-    return jsonify(market_views.overview())
+    """?category=stock|realestate (기본 stock)"""
+    try:
+        return jsonify(market_views.overview(request.args.get("category", "stock") or "stock"))
+    except ValueError as e:
+        return jsonify({"error": "bad_request", "message": str(e)}), 400
 
 
 @app.route("/api/market-views/item", methods=["GET"])
