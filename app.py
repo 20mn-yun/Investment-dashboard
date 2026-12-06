@@ -23,6 +23,7 @@ import us_financials
 import stock_profile
 import stock_notes
 import market_views
+import weekly_review
 import stock_reports
 import ai_budget
 import earnings_calls
@@ -2309,6 +2310,47 @@ def market_views_save_api():
 @app.route("/api/market-views", methods=["DELETE"])
 def market_views_delete_api():
     return jsonify({"ok": True, "removed": market_views.delete(request.args.get("id", ""))})
+
+
+# ===== 주간 복기 (weekly_review) =====
+@app.route("/api/weekly-reviews", methods=["GET"])
+def weekly_reviews_overview_api():
+    return jsonify(weekly_review.overview())
+
+
+@app.route("/api/weekly-reviews/item", methods=["GET"])
+def weekly_reviews_item_api():
+    it = weekly_review.get(request.args.get("week", ""))
+    if not it:
+        return jsonify({"error": "not_found"}), 404
+    return jsonify({"item": it})
+
+
+@app.route("/api/weekly-reviews", methods=["POST"])
+def weekly_reviews_save_api():
+    try:
+        it, memos, export = weekly_review.save(request.get_json(silent=True))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True, "item": it, "memos": memos, "export": export})
+
+
+@app.route("/api/weekly-reviews/score", methods=["POST"])
+def weekly_reviews_score_api():
+    body = request.get_json(silent=True) or {}
+    try:
+        it, export = weekly_review.score(body.get("week"), body.get("scores"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except LookupError as e:
+        return jsonify({"error": str(e)}), 404
+    return jsonify({"ok": True, "item": it, "export": export})
+
+
+@app.route("/api/weekly-reviews", methods=["DELETE"])
+def weekly_reviews_delete_api():
+    removed, memos = weekly_review.delete(request.args.get("week", ""))
+    return jsonify({"ok": True, "removed": removed, "memos": memos})
 
 
 @app.route("/api/stock/analyst-actions", methods=["GET"])

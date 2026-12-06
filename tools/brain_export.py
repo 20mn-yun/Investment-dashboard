@@ -7,6 +7,7 @@
   sources/dart/<kw>/<dt>_<no>.md    ← dart_daily_history.json (워치리스트 KR, summary 있는 것)
   analysis/<kw>.md                  ← stock_notes.render_markdown(get_note)
   companies/<kw>.md                 ← 종목 한 장(개요·나의 판단·See Also·Timeline)
+  analysis/주간복기/<week>.md       ← weekly_review.render_markdown (weekly_reviews/ 전부)
 kw = telegram_report.stock_folder_keyword(market, code, name). 같은 입력이면 같은 출력(멱등), 쓰기는 tmp → os.replace.
 실행: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 tools/brain_export.py [--dry-run] [--out DIR]
 """
@@ -30,6 +31,7 @@ import stock_peers         # noqa: E402
 import stock_reports       # noqa: E402
 import telegram_report     # noqa: E402
 import watchlist           # noqa: E402
+import weekly_review       # noqa: E402
 
 DEFAULT_OUT = os.path.expanduser("~/investment_brain")
 DART_HISTORY = os.path.join(DASH, "dart_daily_history.json")
@@ -256,6 +258,15 @@ def export(out, dry):
         lines += ["", "---", "", "## Timeline", ""]
         lines += [f"- **{d}** | {t}" for d, t in timeline] or ["- (없음)"]
         w.write("companies", f"companies/{kw}.md", _fm(name, [code] + ([item["name_kr"]] if item.get("name_kr") else [])) + "\n".join(lines))
+
+    # 주간 복기 (실패해도 종목 내보내기 결과에는 영향 없음)
+    try:
+        for it in weekly_review.all_items():
+            week = it["week"]
+            w.write("weekly", f"analysis/주간복기/{week}.md",
+                    _fm(weekly_review.title(it), ["주간 복기", "주간복기", week]) + weekly_review.render_markdown(it))
+    except Exception as e:
+        failures.append(f"weekly {type(e).__name__}: {str(e)[:60]}")
     return w, failures, round(time.time() - t0, 2)
 
 

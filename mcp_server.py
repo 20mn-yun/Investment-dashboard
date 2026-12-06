@@ -829,6 +829,80 @@ def delete_market_view(id: str) -> dict:
     return {"ok": True, "id": (id or "").strip(), "removed": bool(d.get("removed"))}
 
 
+# ---------------------------------------------------------------- ⑪ 주간 복기
+@mcp.tool
+def save_weekly_review(week: str, one_line: str, stance: str, review_md: str, plan_md: str, predictions: list[dict], stocks: list[dict],
+                       full_md: str, written_on: str = "") -> dict:
+    """주간 복기 저장(대시보드 '주간 복기' 탭). week 는 복기 대상 주의 아무 날짜(서버가 그 주 월요일로 맞춤). full_md 는 Yun 의 원문 그대로.
+    predictions=[{text, category(macro|sector|stock|flow|etc), due}] 는 글에 실제로 있는 판단만 채점 가능한 문장으로.
+    stocks=[{market, code, name, comment}] 는 search_stock 으로 코드를 확인한 뒤. 같은 주를 다시 저장하면 덮어쓰며, 문장이 그대로인 예측의 채점은 유지된다.
+    stance=bull|neutral|bear(한글 강세|중립|약세 허용), one_line=한 줄 요약, review_md=지난주 복기, plan_md=다음 주 대비(마크다운), written_on=작성일 YYYY-MM-DD.
+    stocks 의 각 종목에는 '[주간 복기 <week>] comment' 메모가 1건씩 유지된다."""
+    require_allowed_email()
+    body = {"week": (week or "").strip(), "written_on": (written_on or "").strip(), "one_line": one_line or "", "stance": stance or "",
+            "review_md": review_md or "", "plan_md": plan_md or "", "predictions": predictions or [], "stocks": stocks or [], "full_md": full_md or ""}
+    d, err = _api("/api/weekly-reviews", timeout=60, method="POST", body=body)
+    if err:
+        return err
+    it = d.get("item") or {}
+    log.info("save_weekly_review week=%s preds=%d stocks=%d bytes=%d", it.get("week"), len(it.get("predictions") or []),
+             len(it.get("stocks") or []), len(full_md or ""))
+    return {"ok": True, "week": it.get("week"), "period": it.get("period"),
+            "predictions": [{"id": p.get("id"), "text": p.get("text")} for p in it.get("predictions") or []],
+            "memos": d.get("memos") or [], "export": d.get("export"), "bytes": len(full_md or "")}
+
+
+@mcp.tool
+def get_weekly_reviews(week: str = "") -> dict:
+    """주간 복기 읽기. week(그 주 아무 날짜)를 주면 그 주 전체(full_md·채점 포함). 없으면 최신 주(full_md 제외) + 지난 주 목록(history) + 누적 적중률(stats) + 한글 표기(labels)."""
+    require_allowed_email()
+    if (week or "").strip():
+        d, err = _api("/api/weekly-reviews/item", {"week": week.strip()}, timeout=15)
+        if err:
+            return err
+        return {"ok": True, "item": d.get("item")}
+    d, err = _api("/api/weekly-reviews", timeout=15)
+    if err:
+        return err
+    latest = dict(d["latest"]) if d.get("latest") else None
+    if latest:
+        latest.pop("full_md", None)
+    return {"ok": True, "latest": latest, "history": d.get("history") or [], "stats": d.get("stats"), "labels": d.get("labels")}
+
+
+@mcp.tool
+def score_weekly_review(week: str, scores: list[dict]) -> dict:
+    """주간 복기 예측 채점. week 는 예측을 만든 주의 아무 날짜, scores=[{id, result(hit|miss|hold, 한글 적중|빗나감|보류 허용), evidence(300자 이하 근거)}].
+    id 는 get_weekly_reviews 의 predictions[].id(p1, p2 …). 하나라도 틀리면 아무것도 기록하지 않는다."""
+    require_allowed_email()
+    d, err = _api("/api/weekly-reviews/score", timeout=30, method="POST", body={"week": (week or "").strip(), "scores": scores or []})
+    if err:
+        return err
+    it = d.get("item") or {}
+    sc = it.get("scores") or {}
+    c = {"hit": 0, "miss": 0, "hold": 0, "pending": 0}
+    rows = []
+    for p in it.get("predictions") or []:
+        s = sc.get(p.get("id")) or {}
+        c[s.get("result") if s.get("result") in ("hit", "miss", "hold") else "pending"] += 1
+        rows.append({"id": p.get("id"), "text": p.get("text"), "result": s.get("result"), "evidence": s.get("evidence") or ""})
+    c["total"] = len(rows)
+    c["hit_rate"] = round(c["hit"] / (c["hit"] + c["miss"]), 3) if c["hit"] + c["miss"] else None
+    log.info("score_weekly_review week=%s scored=%d", it.get("week"), len(scores or []))
+    return {"ok": True, "week": it.get("week"), "counts": c, "predictions": rows, "export": d.get("export")}
+
+
+@mcp.tool
+def delete_weekly_review(week: str) -> dict:
+    """주간 복기 1주 삭제(원본 + 그 주 종목 메모 + Drive md). week 는 그 주 아무 날짜."""
+    require_allowed_email()
+    d, err = _api("/api/weekly-reviews", {"week": (week or "").strip()}, timeout=30, method="DELETE")
+    if err:
+        return err
+    log.info("delete_weekly_review week=%s removed=%s", (week or "").strip(), d.get("removed"))
+    return {"ok": True, "week": (week or "").strip(), "removed": bool(d.get("removed")), "memos": d.get("memos") or []}
+
+
 # ====================================================================== 운영 진단 (읽기 전용)
 import subprocess  # noqa: E402
 import threading  # noqa: E402
@@ -878,7 +952,7 @@ CACHE_GROUPS = {
               "cache/dart_original/"],
     "daily": ["cache/refinery.json", "cache/sector_leaders.json", "cache/stock_leaders.json", "cache/indicators_history.json", "cache/disparity.json",
               "cache/consensus_snapshots/", "cache/analyst_actions/", "cache/briefs/", "cache/yahoo_backoff.json", "cache/tg_inbox.json",
-              "market_views/"],
+              "market_views/", "weekly_reviews/"],
     "llm": ["cache/_ai_state.json", "logs/llm_calls.jsonl"],
 }
 _STAMP_KEYS = ("as_of", "data_as_of", "updated_at", "cache_updated_at", "date", "computed_at")

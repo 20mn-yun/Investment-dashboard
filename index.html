@@ -1484,34 +1484,47 @@
 
         /* ===== 정유 탭 ===== */
         /* ===== 주식시황 정리 탭 ===== */
-        :is(#tab-mview, #tab-rview) .mv-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-        :is(#tab-mview, #tab-rview) .mv-note { color: var(--text-muted); font-size: var(--fs-sm); }
-        :is(#tab-mview, #tab-rview) .mv-btn { margin-left: auto; background: var(--bg-panel); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 12px; font-size: var(--fs-md); cursor: pointer; }
-        :is(#tab-mview, #tab-rview) .mv-btn:hover { border-color: var(--accent); color: var(--accent); }
-        :is(#tab-mview, #tab-rview) .mv-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; min-width: 0; }
-        :is(#tab-mview, #tab-rview) .mv-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-        :is(#tab-mview, #tab-rview) .mv-src { font-size: var(--fs-lg); font-weight: bold; color: var(--text); }
-        :is(#tab-mview, #tab-rview) .mv-meta { color: var(--text-muted); font-size: var(--fs-sm); }
-        :is(#tab-mview, #tab-rview) .mv-sel { margin-left: auto; font-size: var(--fs-sm); background: var(--bg-panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; max-width: 100%; }
-        :is(#tab-mview, #tab-rview) .mv-sub { color: var(--text-muted); font-size: var(--fs-sm); font-weight: bold; margin: 12px 0 6px; }
-        :is(#tab-mview, #tab-rview) .mv-one { border-left: 3px solid var(--accent); background: var(--bg-panel); padding: 8px 12px; border-radius: 4px; font-size: var(--fs-base); font-weight: bold; color: var(--text); white-space: pre-wrap; }
-        :is(#tab-mview, #tab-rview) .mv-empty { color: var(--text-muted); font-size: var(--fs-md); }
-        :is(#tab-mview, #tab-rview) .mv-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-        :is(#tab-mview, #tab-rview) table.mv-table { border-collapse: collapse; width: 100%; font-size: var(--fs-md); }
-        :is(#tab-mview, #tab-rview) table.mv-table th, :is(#tab-mview, #tab-rview) table.mv-table td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; color: var(--text); }
-        :is(#tab-mview, #tab-rview) table.mv-table th { background: var(--bg-panel); color: var(--text-muted); font-weight: normal; white-space: nowrap; }
-        :is(#tab-mview, #tab-rview) table.mv-table td.mv-c-name, :is(#tab-mview, #tab-rview) table.mv-table td.mv-c-level { white-space: nowrap; }
-        :is(#tab-mview, #tab-rview) table.mv-table td.mv-c-comment { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
-        :is(#tab-mview, #tab-rview) .mv-md { overflow-x: auto; font-size: var(--fs-md); color: var(--text); line-height: 1.6; }
-        :is(#tab-mview, #tab-rview) .mv-md.mv-plain { white-space: pre-wrap; }
-        :is(#tab-mview, #tab-rview) .mv-md h1, :is(#tab-mview, #tab-rview) .mv-md h2, :is(#tab-mview, #tab-rview) .mv-md h3 { font-size: var(--fs-base); font-weight: bold; margin: 12px 0 6px; }
-        :is(#tab-mview, #tab-rview) .mv-md table { border-collapse: collapse; }
-        :is(#tab-mview, #tab-rview) .mv-md th, :is(#tab-mview, #tab-rview) .mv-md td { border: 1px solid var(--border); padding: 4px 8px; }
-        :is(#tab-mview, #tab-rview) .mv-md th { background: var(--bg-panel); }
-        :is(#tab-mview, #tab-rview) .mv-md p, :is(#tab-mview, #tab-rview) .mv-md ul, :is(#tab-mview, #tab-rview) .mv-md ol { margin: 4px 0; }
-        :is(#tab-mview, #tab-rview) details.mv-fold { margin-top: 12px; }
-        :is(#tab-mview, #tab-rview) details.mv-fold summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
-        @media (max-width: 600px) { :is(#tab-mview, #tab-rview) .mv-sel { margin-left: 0; } }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-note { color: var(--text-muted); font-size: var(--fs-sm); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-btn { margin-left: auto; background: var(--bg-panel); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 12px; font-size: var(--fs-md); cursor: pointer; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-btn:hover { border-color: var(--accent); color: var(--accent); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; min-width: 0; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-src { font-size: var(--fs-lg); font-weight: bold; color: var(--text); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-meta { color: var(--text-muted); font-size: var(--fs-sm); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-sel { margin-left: auto; font-size: var(--fs-sm); background: var(--bg-panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; max-width: 100%; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-sub { color: var(--text-muted); font-size: var(--fs-sm); font-weight: bold; margin: 12px 0 6px; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-one { border-left: 3px solid var(--accent); background: var(--bg-panel); padding: 8px 12px; border-radius: 4px; font-size: var(--fs-base); font-weight: bold; color: var(--text); white-space: pre-wrap; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-empty { color: var(--text-muted); font-size: var(--fs-md); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table { border-collapse: collapse; width: 100%; font-size: var(--fs-md); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table th, :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; color: var(--text); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table th { background: var(--bg-panel); color: var(--text-muted); font-weight: normal; white-space: nowrap; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table td.mv-c-name, :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table td.mv-c-level { white-space: nowrap; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) table.mv-table td.mv-c-comment { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md { overflow-x: auto; font-size: var(--fs-md); color: var(--text); line-height: 1.6; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md.mv-plain { white-space: pre-wrap; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md h1, :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md h2, :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md h3 { font-size: var(--fs-base); font-weight: bold; margin: 12px 0 6px; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md table { border-collapse: collapse; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md th, :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md td { border: 1px solid var(--border); padding: 4px 8px; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md th { background: var(--bg-panel); }
+        :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md p, :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md ul, :is(#tab-mview, #tab-rview, #tab-wreview) .mv-md ol { margin: 4px 0; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) details.mv-fold { margin-top: 12px; }
+        :is(#tab-mview, #tab-rview, #tab-wreview) details.mv-fold summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
+        @media (max-width: 600px) { :is(#tab-mview, #tab-rview, #tab-wreview) .mv-sel { margin-left: 0; } }
+        #tab-wreview .wr-rate { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+        #tab-wreview .wr-rate-big { font-size: var(--fs-2xl); font-weight: bold; color: var(--text); }
+        #tab-wreview .wr-rate-sub { color: var(--text-muted); font-size: var(--fs-sm); }
+        #tab-wreview .wr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+        #tab-wreview .wr-cell { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; min-width: 0; }
+        #tab-wreview .wr-cell-k { color: var(--text-muted); font-size: var(--fs-sm); }
+        #tab-wreview .wr-cell-v { font-size: var(--fs-lg); font-weight: bold; color: var(--text); }
+        #tab-wreview .wr-cell-n { color: var(--text-muted); font-size: var(--fs-xs); }
+        #tab-wreview .wr-badge { display: inline-block; border: 1px solid var(--border); border-radius: 10px; padding: 0 8px; font-size: var(--fs-sm); white-space: nowrap; color: var(--text); background: var(--bg-panel); }
+        #tab-wreview .wr-badge.hit, #tab-wreview .wr-badge.bull { color: var(--green); border-color: var(--green); }
+        #tab-wreview .wr-badge.miss, #tab-wreview .wr-badge.bear { color: var(--up); border-color: var(--up); }
+        #tab-wreview .wr-badge.pending { color: var(--text-muted); }
+        #tab-wreview table.mv-table td.wr-nw { white-space: nowrap; }
         /* ===== 시추 업황 탭 ===== */
         #tab-drilling .dr-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
         #tab-drilling .dr-headline { font-size: var(--fs-lg); font-weight: bold; line-height: 1.35; flex: 1 1 60%; min-width: 0; }
@@ -1957,13 +1970,13 @@
             <div class="tab" data-tab="indicators" onclick="switchTab('indicators')">주요 지표</div>
             <div class="tab" data-tab="market" onclick="switchTab('market')">글로벌 마켓</div>
             <div class="tab" data-tab="mview" onclick="switchTab('mview')">주식시황 정리</div>
-            <div class="tab" data-tab="rview" onclick="switchTab('rview')">부동산시황 정리</div>
             <div class="tab" data-tab="dart" onclick="switchTab('dart')">DART 공시</div>
         </div>
     </div>
     <div class="tab-group">
         <div class="tab-group-name">Weekly</div>
         <div class="tab-group-tabs">
+            <div class="tab" data-tab="wreview" onclick="switchTab('wreview')">주간 복기</div>
             <div class="tab" data-tab="leaders" onclick="switchTab('leaders')">주도섹터</div>
             <div class="tab" data-tab="stocks" onclick="switchTab('stocks')">주도주</div>
             <div class="tab" data-tab="valuation" onclick="switchTab('valuation')">PER/PBR</div>
@@ -1996,6 +2009,7 @@
         <div class="tab-group-tabs">
             <div class="tab" data-tab="korea" onclick="switchTab('korea')">이격도</div>
             <div class="tab" data-tab="news" onclick="switchTab('news')">글로벌 뉴스 검색</div>
+            <div class="tab" data-tab="rview" onclick="switchTab('rview')">부동산시황 정리</div>
         </div>
     </div>
 </div>
@@ -2198,6 +2212,12 @@
 <div class="tab-content" id="tab-rview">
     <div class="mv-head"><span class="mv-note">Cowork 대화에서 정리한 부동산 시황을 화자별로 보여 줍니다</span><button class="mv-btn" onclick="loadMview('realestate')">새로고침</button></div>
     <div id="rv-body"><div class="loading">불러오는 중...</div></div>
+</div>
+
+<!-- 주간 복기 탭 (weekly_reviews/, Cowork 대화 → MCP save_weekly_review) -->
+<div class="tab-content" id="tab-wreview">
+    <div class="mv-head"><span class="mv-note">Cowork 대화에서 저장한 주간 복기와 채점 결과를 보여 줍니다</span><button class="mv-btn" onclick="loadWreview()">새로고침</button></div>
+    <div id="wr-body"><div class="loading">불러오는 중...</div></div>
 </div>
 
 <!-- 차트 모달 -->
@@ -3273,6 +3293,76 @@
         }
     }
 
+    // ===== 주간 복기 탭 =====
+    const WR_RES = { hit: '○ 적중', miss: '✕ 빗나감', hold: '– 보류' };
+    let wrLabels = { stance: {}, category: {}, result: {} };
+    let wrHistory = [];
+    function wrMd(d) { return d ? String(d).slice(5, 7) + '/' + String(d).slice(8, 10) : ''; }
+    function wrRate(c) { return c && c.hit_rate != null ? (Math.round(c.hit_rate * 1000) / 10) + '%' : '-'; }
+    function wrCountLine(c) { return `적중 ${c.hit} · 빗나감 ${c.miss} · 보류 ${c.hold} · 미채점 ${c.pending}`; }
+    function wrCells(rows) {
+        return `<div class="wr-grid">` + (rows || []).map(r => `<div class="wr-cell"><div class="wr-cell-k">${mvEsc(r.label)}</div>` +
+            `<div class="wr-cell-v">${wrRate(r)}</div><div class="wr-cell-n">${mvEsc(wrCountLine(r))}</div></div>`).join('') + `</div>`;
+    }
+    async function loadWreview() {
+        const body = document.getElementById('wr-body');
+        try {
+            const res = await fetch(API_BASE + '/api/weekly-reviews');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const d = await res.json();
+            wrLabels = d.labels || wrLabels;
+            wrHistory = d.history || [];
+            if (!d.latest) { body.innerHTML = '<div class="mv-empty">아직 저장한 주간 복기가 없습니다</div>'; return; }
+            const st = d.stats || {}, o = st.overall || { hit: 0, miss: 0, hold: 0, pending: 0 };
+            body.innerHTML = `<div class="mv-card"><div class="mv-top"><span class="mv-src">누적 적중률</span><span class="mv-meta">${mvEsc(st.weeks || 0)}주</span></div>` +
+                `<div class="wr-rate"><span class="wr-rate-big">${wrRate(o)}</span><span class="wr-rate-sub">${mvEsc(wrCountLine(o))}</span></div>` +
+                `<div class="mv-sub">분류별</div>${wrCells(st.by_category)}<div class="mv-sub">시장 판단별</div>${wrCells(st.by_stance)}</div>` +
+                `<div class="mv-card" id="wr-week-card"></div>`;
+            wrRenderWeek(d.latest);
+        } catch (e) {
+            body.innerHTML = `<div class="mv-empty">불러오지 못했습니다 <button class="mv-btn" onclick="loadWreview()">다시 시도</button></div>`;
+        }
+    }
+    function wrRenderWeek(item) {
+        const card = document.getElementById('wr-week-card');
+        if (!card || !item) return;
+        const p = item.period || {}, sc = item.scores || {};
+        const stance = (wrLabels.stance || {})[item.stance] || item.stance || '';
+        const sel = wrHistory.length >= 2 ? `<select class="mv-sel" onchange="wrPick(this.value)">` +
+            wrHistory.map(h => `<option value="${mvEsc(h.week)}"${h.week === item.week ? ' selected' : ''}>${mvEsc(h.week)} 주</option>`).join('') + '</select>' : '';
+        const preds = (item.predictions || []).map(x => {
+            const s = sc[x.id] || {}, r = WR_RES[s.result] ? s.result : 'pending';
+            return `<tr><td class="wr-nw">${mvEsc(x.id)}</td><td class="wr-nw">${mvEsc((wrLabels.category || {})[x.category] || x.category)}</td>` +
+                `<td class="mv-c-comment">${mvEsc(x.text)}${x.due ? ` <span class="mv-meta">(기한 ${mvEsc(x.due)})</span>` : ''}</td>` +
+                `<td class="wr-nw"><span class="wr-badge ${r}">${WR_RES[r] || '미채점'}</span></td><td class="mv-c-comment">${mvEsc(s.evidence || '')}</td></tr>`;
+        }).join('');
+        const stocks = (item.stocks || []).map(x => `<tr><td class="mv-c-name">${mvEsc(x.name)} <span class="mv-meta">${mvEsc(x.code)}</span></td><td class="mv-c-comment">${mvEsc(x.comment)}</td></tr>`).join('');
+        card.innerHTML = `<div class="mv-top"><span class="mv-src">${mvEsc(item.week)} 주</span><span class="mv-meta">${wrMd(p.start)}~${wrMd(p.end)}</span>` +
+            `<span class="wr-badge ${mvEsc(item.stance)}">${mvEsc(stance)}</span>${sel}</div>` +
+            `<div class="mv-sub">한 줄 요약</div><div class="mv-one">${mvEsc(item.one_line)}</div>` +
+            `<div class="mv-sub">다음 주 예측과 채점</div>` + (preds ? `<div class="mv-table-wrap"><table class="mv-table"><thead><tr><th>번호</th><th>분류</th><th>예측</th><th>결과</th><th>근거</th></tr></thead><tbody>${preds}</tbody></table></div>` : '<div class="mv-empty">(없음)</div>') +
+            `<div class="mv-sub">지난주 복기</div>${item.review_md ? mvMd(item.review_md) : '<div class="mv-empty">(없음)</div>'}` +
+            `<div class="mv-sub">다음 주 대비</div>${item.plan_md ? mvMd(item.plan_md) : '<div class="mv-empty">(없음)</div>'}` +
+            `<div class="mv-sub">종목 언급</div>` + (stocks ? `<div class="mv-table-wrap"><table class="mv-table"><thead><tr><th>종목</th><th>생각</th></tr></thead><tbody>${stocks}</tbody></table></div>` : '<div class="mv-empty">(없음)</div>') +
+            `<details class="mv-fold"><summary>원문 보기</summary><div class="mv-full"></div></details>`;
+        const det = card.querySelector('details.mv-fold');
+        det.addEventListener('toggle', () => {
+            if (det.open && !det.dataset.rendered) { det.querySelector('.mv-full').innerHTML = mvMd(item.full_md); det.dataset.rendered = '1'; }
+        });
+    }
+    async function wrPick(week) {
+        const card = document.getElementById('wr-week-card');
+        if (!card) return;
+        try {
+            const res = await fetch(API_BASE + '/api/weekly-reviews/item?week=' + encodeURIComponent(week));
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const d = await res.json();
+            wrRenderWeek(d.item);
+        } catch (e) {
+            card.insertAdjacentHTML('beforeend', `<div class="mv-empty">불러오지 못했습니다 <button class="mv-btn" onclick="wrPick('${mvEsc(week)}')">다시 시도</button></div>`);
+        }
+    }
+
     function switchTab(tabName, programmatic) {
         document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
         document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
@@ -3283,6 +3373,7 @@
         fsShowPct(document.getElementById('tab-' + tabName)); fsApplyCharts(document.getElementById('tab-' + tabName));
         if (tabName === 'mview') loadMview();
         if (tabName === 'rview') loadMview('realestate');
+        if (tabName === 'wreview') loadWreview();
         if (tabName === 'calendar') {
             if (!calLoaded) { calLoaded = true; initCalendar(); }
             else { loadCalWatchlist(); loadCalendar(); }

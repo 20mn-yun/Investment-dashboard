@@ -23,7 +23,7 @@ INDEX_NAME = "종목판단_인덱스.md"   # Analysis/종목판단_인덱스.md
 FIELDS = [("idea", "투자아이디어"), ("assumptions", "핵심가정"), ("followup", "Follow-up 포인트"), ("risks", "Risk 포인트")]
 FIELD_KEYS = [k for k, _ in FIELDS]
 FIELD_LABELS = dict(FIELDS)
-MEMO_SOURCES = ("대시보드",)
+MEMO_SOURCES = ("대시보드", "주간복기")
 
 _locks = {}
 _locks_guard = threading.Lock()
@@ -171,6 +171,49 @@ def delete_memo(market, code, memo_id):
         note["updated_at"] = _now()
         _write(note)
         return note, True, export_note(note)
+
+
+def set_tagged_memo(market, code, tag, text, source, name=""):
+    """같은 source 이고 text 가 tag 로 시작하는 메모를 그 종목에 딱 1건으로 유지한다.
+    text 가 비면 그런 메모를 지운다. 다른 source 의 메모는 건드리지 않는다.
+    반환: (note, action, export). action = added | updated | unchanged | removed | none"""
+    market, code = _key(market, code)
+    tag = str(tag or "").strip()
+    if not tag:
+        raise ValueError("tag 가 비어 있음")
+    if source not in MEMO_SOURCES:
+        raise ValueError(f"source 는 {'|'.join(MEMO_SOURCES)} 중 하나")
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if text and not text.startswith(tag):
+        raise ValueError("text 는 tag 로 시작해야 함")
+    with _lock((market, code)):
+        note = _read(market, code)
+        if note is None:
+            if not text:
+                return None, "none", None
+            note = _empty(market, code, name)
+        if name and not note.get("name"):
+            note["name"] = name
+        mine = [m for m in note["memos"] if m.get("source") == source and (m.get("text") or "").startswith(tag)]
+        if not text:
+            if not mine:
+                return note, "none", None
+            ids = {m.get("id") for m in mine}
+            note["memos"] = [m for m in note["memos"] if m.get("id") not in ids]
+            note["updated_at"] = _now()
+            action = "removed"
+        elif len(mine) == 1 and mine[0].get("text") == text:
+            return note, "unchanged", None
+        else:
+            ids = {m.get("id") for m in mine}
+            note["memos"] = [m for m in note["memos"] if m.get("id") not in ids]
+            memo = {"id": uuid.uuid4().hex[:12], "at": _now(), "text": text, "source": source}
+            note["memos"].append(memo)
+            note["updated_at"] = memo["at"]
+            note["created_at"] = note.get("created_at") or memo["at"]
+            action = "updated" if mine else "added"
+        _write(note)
+        return note, action, export_note(note)
 
 
 def delete_note(market, code):
