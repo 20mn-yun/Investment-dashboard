@@ -4,6 +4,9 @@
 행 번호는 하드코딩하지 않고 매 실행마다 B·C·D열을 읽어 구역(국내·해외·IRP)과 예수금 행을 찾는다.
 증권사 단위로 처리하며, 조회 실패·구역 못 찾음·시트에 수량이 있는데 API 0건이면 그 증권사는 쓰지 않고 텔레그램으로 알린다.
 조회 API 만 쓴다(주문·정정·취소 없음).
+휴장일(주말·한투 국내휴장일조회 CTCA0903R 의 opnd_yn=N)에는 API 를 부르지 않고 끝낸다(--today 로 날짜 지정 가능).
+한투 IRP 는 TTTC2208R 대조·총평가 검산에 걸리면 그날 IRP 를 쓰지 않는다.
+예수금이 시트엔 양수인데 API 가 0 이면 그 칸은 보류하고(cache/holdings_sync_state.json), 다음 영업일에도 0 이면 그때 0 을 쓴다.
 """
 import argparse
 import json
@@ -11,7 +14,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 
 import requests
 from dotenv import load_dotenv
@@ -23,6 +26,10 @@ SPREADSHEET_ID = os.getenv("HOLDINGS_SHEET_ID", "").strip()
 TAB_NAME = "투자종목"
 KEY_PATH = os.path.join(_BD, "portfolio-sync-key.json")
 LOG_PATH = os.path.join(_BD, "cache", "holdings_sync_log.jsonl")
+STATE_PATH = os.path.join(_BD, "cache", "holdings_sync_state.json")
+HOLIDAY_CACHE_PATH = os.path.join(_BD, "cache", "kis_holiday.json")
+KST = timezone(timedelta(hours=9))
+EVAL_TOLERANCE = 1000
 DART_CFG_PATH = os.path.join(_BD, "dart_monitor_config.json")
 
 COL = {c: i for i, c in enumerate("ABCDEFGHIJKLMN")}
@@ -68,6 +75,59 @@ def _s(v):
 def mask2(x):
     s = str(x or "")
     return "*" * max(0, len(s) - 2) + s[-2:]
+
+
+def _load_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _kis_get(path, tr_id, params, tr_cont=""):
+    import kis_api
+    headers = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {kis_api.get_access_token()}",
+               "appkey": kis_api.APP_KEY, "appsecret": kis_api.APP_SECRET, "tr_id": tr_id, "custtype": "P", "tr_cont": tr_cont}
+    r = requests.get(kis_api.BASE_URL + path, headers=headers, params=params, timeout=20)
+    return r, r.json()
+
+
+def market_open(day):
+    """한투 국내휴장일조회(CTCA0903R) opnd_yn. 반환 True/False, 조회 실패면 None. 날짜별로 cache/kis_holiday.json 에 저장해 하루 1회만 호출."""
+    key = day.isoformat()
+    cache = _load_json(HOLIDAY_CACHE_PATH, {})
+    if key in cache:
+        return cache[key].get("opnd_yn") == "Y"
+    try:
+        r, b = _kis_get("/uapi/domestic-stock/v1/quotations/chk-holiday", "CTCA0903R",
+                        {"BASS_DT": day.strftime("%Y%m%d"), "CTX_AREA_FK": "", "CTX_AREA_NK": ""})
+    except Exception as e:
+        print(f"휴장일 조회 실패: {type(e).__name__}")
+        return None
+    if r.status_code != 200 or b.get("rt_cd") != "0":
+        print(f"휴장일 조회 실패: HTTP {r.status_code} rt_cd={b.get('rt_cd')} {(b.get('msg1') or '').strip()}")
+        return None
+    out = b.get("output") or []
+    now = datetime.now(KST).isoformat(timespec="seconds")
+    for o in (out if isinstance(out, list) else [out]):
+        d = _s(o.get("bass_dt"))
+        if re.fullmatch(r"\d{8}", d) and _s(o.get("opnd_yn")) in ("Y", "N"):
+            cache[f"{d[:4]}-{d[4:6]}-{d[6:]}"] = {"opnd_yn": _s(o.get("opnd_yn")), "fetched_at": now}
+    cache = {k: v for k, v in cache.items() if k >= (day - timedelta(days=60)).isoformat()}
+    _save_json(HOLIDAY_CACHE_PATH, cache)
+    if key not in cache:
+        print("휴장일 조회 실패: 응답에 오늘 날짜 없음")
+        return None
+    return cache[key]["opnd_yn"] == "Y"
 
 
 def collect_meritz():
@@ -138,7 +198,41 @@ def collect_kis_irp():
     d2 = _num((out2 or {}).get("prvs_rcdl_excc_amt"))
     if d2 is None:
         raise SyncFail("한투 IRP output2 에 prvs_rcdl_excc_amt 없음")
-    return {"stocks": stocks, "krw_d2": int(round(d2)), "raw_count": len(rows), "cano_tail": mask2(cano)}
+    return {"stocks": stocks, "krw_d2": int(round(d2)), "raw_count": len(rows), "cano_tail": mask2(cano),
+            "tot_evlu_amt": _num((out2 or {}).get("tot_evlu_amt")), "scts_evlu_amt": _num((out2 or {}).get("scts_evlu_amt"))}
+
+
+def collect_kis_irp_pension_d2():
+    """퇴직연금 잔고조회 TTTC2208R(ACCA_DVSN_CD=00) 의 prvs_rcdl_excc_amt. 조회 실패면 (None, 사유)."""
+    cano, prdt = os.environ.get("KIS_IRP_CANO"), os.environ.get("KIS_IRP_PRDT")
+    params = {"CANO": cano, "ACNT_PRDT_CD": prdt, "ACCA_DVSN_CD": "00", "INQR_DVSN": "00", "CTX_AREA_FK100": "", "CTX_AREA_NK100": ""}
+    try:
+        r, b = _kis_get("/uapi/domestic-stock/v1/trading/pension/inquire-balance", "TTTC2208R", params)
+    except Exception as e:
+        return None, f"TTTC2208R 조회 실패: {type(e).__name__}"
+    if r.status_code != 200 or b.get("rt_cd") != "0":
+        return None, f"TTTC2208R 조회 실패 HTTP {r.status_code} rt_cd={b.get('rt_cd')} {(b.get('msg1') or '').strip()}"
+    o2 = b.get("output2")
+    o2 = (o2[0] if o2 else {}) if isinstance(o2, list) else (o2 or {})
+    d2 = _num(o2.get("prvs_rcdl_excc_amt"))
+    if d2 is None:
+        return None, "TTTC2208R output2 에 prvs_rcdl_excc_amt 없음"
+    return int(round(d2)), None
+
+
+def verify_irp(irp, pension_d2, pension_err):
+    """IRP 검증. 반환 (실패 사유 목록, 참고 메모 목록)"""
+    fails, notes = [], []
+    if pension_err:
+        notes.append(f"대조 건너뜀({pension_err})")
+    elif pension_d2 != irp["krw_d2"]:
+        fails.append(f"대조 불일치: TTTC8434R 예수금 {irp['krw_d2']:,} ≠ TTTC2208R 예수금 {pension_d2:,}")
+    tot, scts = irp.get("tot_evlu_amt"), irp.get("scts_evlu_amt")
+    if tot is None or scts is None:
+        fails.append("검산 불가: TTTC8434R output2 에 tot_evlu_amt/scts_evlu_amt 없음")
+    elif abs(tot - (scts + irp["krw_d2"])) > EVAL_TOLERANCE:
+        fails.append(f"검산 불일치: 총평가 {int(tot):,} ≠ 주식평가 {int(scts):,} + 예수금 {irp['krw_d2']:,} (차이 {int(tot - scts - irp['krw_d2']):,})")
+    return fails, notes
 
 
 def open_sheet():
@@ -243,7 +337,29 @@ def _diff_number(vals, section, label, row, amount, changes):
         changes.append({"section": section, "item": label, "cell": f"F{row}", "before": cur, "after": new, "kind": "deposit"})
 
 
-def plan(vals, forms, loc, meritz, irp, failures):
+def _zero_guard(vals, broker, label, row, amount, state, today, failures):
+    """예수금 0 차단. 쓸 값이면 True. 시트 양수인데 API 0 이면 첫날은 보류(False), 다음 영업일에도 0 이면 쓴다(True)."""
+    key = f"{broker}:{label}"
+    holds = state.setdefault("zero_hold", {})
+    cur = _num(_cell(vals, row, "F"))
+    if amount is None or float(amount) != 0:
+        holds.pop(key, None)
+        return True
+    if not cur or cur <= 0:
+        holds.pop(key, None)
+        return True
+    first = (holds.get(key) or {}).get("first")
+    if first and first < today.isoformat():
+        holds.pop(key, None)
+        return True
+    holds[key] = {"first": first or today.isoformat(), "row": row}
+    failures[f"{broker} {label}"] = "예수금 0 응답 — 기록 보류"
+    return False
+
+
+def plan(vals, forms, loc, meritz, irp, failures, state=None, today=None):
+    state = {} if state is None else state
+    today = today or datetime.now(KST).date()
     changes, inserts = [], []
     if meritz and loc.get("meritz"):
         L = loc["meritz"]
@@ -266,8 +382,10 @@ def plan(vals, forms, loc, meritz, irp, failures):
                     failures["메리츠"] = (failures["메리츠"] + f" 새 해외종목 {t} 벤더코드 {a['vendor']} 미지원").strip()
                     continue
                 inserts.append({"section": "해외", "item": t, "name": a["name"], "qty": a["qty"], "avg": a["avg"], "exch": VENDOR_EXCH[a["vendor"]]})
-            _diff_formula(forms, "국내", "원화 예수금", L["krw_row"], meritz["krw_d2"], changes)
-            _diff_number(vals, "해외", "달러 예수금", L["usd_row"], meritz["usd"], changes)
+            if _zero_guard(vals, "메리츠", "원화 예수금", L["krw_row"], meritz["krw_d2"], state, today, failures):
+                _diff_formula(forms, "국내", "원화 예수금", L["krw_row"], meritz["krw_d2"], changes)
+            if _zero_guard(vals, "메리츠", "달러 예수금", L["usd_row"], meritz["usd"], state, today, failures):
+                _diff_number(vals, "해외", "달러 예수금", L["usd_row"], meritz["usd"], changes)
             _diff_number(vals, "해외", "엔화 예수금", L["jpy_row"], meritz["jpy"], changes)
     if irp and loc.get("irp"):
         L = loc["irp"]
@@ -280,7 +398,8 @@ def plan(vals, forms, loc, meritz, irp, failures):
             for code, a in irp["stocks"].items():
                 if code not in L["stocks"]:
                     inserts.append({"section": "IRP", "item": code, "name": a["name"], "qty": a["qty"], "avg": a["avg"]})
-            _diff_formula(forms, "IRP", "예수금", L["dep_row"], irp["krw_d2"], changes)
+            if _zero_guard(vals, "한투 IRP", "예수금", L["dep_row"], irp["krw_d2"], state, today, failures):
+                _diff_formula(forms, "IRP", "예수금", L["dep_row"], irp["krw_d2"], changes)
     return changes, inserts
 
 
@@ -359,8 +478,17 @@ def apply_changes(ws, changes):
         ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
-def run(apply=False):
-    failures, report = {}, {"mode": "apply" if apply else "dry-run"}
+def run(apply=False, today=None):
+    today = today or datetime.now(KST).date()
+    failures, report = {}, {"mode": "apply" if apply else "dry-run", "today": today.isoformat()}
+    if today.weekday() >= 5:
+        report["skip"] = "휴장일(주말) — 건너뜀"
+        return report, [], [], {}, None
+    opened = market_open(today)
+    if opened is False:
+        report["skip"] = "휴장일(공휴일) — 건너뜀"
+        return report, [], [], {}, None
+    report["holiday"] = "개장일(opnd_yn=Y)" if opened else "휴장일 조회 실패 — 평일로 보고 진행"
     meritz = irp = None
     try:
         meritz = collect_meritz()
@@ -369,6 +497,12 @@ def run(apply=False):
     try:
         irp = collect_kis_irp()
         report["irp_cano"] = irp["cano_tail"]
+        pd2, perr = collect_kis_irp_pension_d2()
+        fails, notes = verify_irp(irp, pd2, perr)
+        report["irp_check"] = {"TTTC8434R 예수금": irp["krw_d2"], "TTTC2208R 예수금": pd2, "총평가": irp.get("tot_evlu_amt"),
+                               "주식평가": irp.get("scts_evlu_amt"), "메모": notes, "실패": fails}
+        if fails:
+            failures["한투 IRP"] = "검증 실패 — " + " / ".join(fails)
     except Exception as e:
         failures["한투 IRP"] = f"조회 실패: {e}"
     try:
@@ -388,7 +522,9 @@ def run(apply=False):
         meritz = None
     if "한투 IRP" in failures:
         irp = None
-    changes, inserts = plan(vals, forms, loc, meritz, irp, failures)
+    state = _load_json(STATE_PATH, {})
+    changes, inserts = plan(vals, forms, loc, meritz, irp, failures, state, today)
+    report["zero_hold"] = state.get("zero_hold") or {}
     report["loc"] = {"meritz": loc.get("meritz") and {"국내": loc["meritz"]["dom_range"], "국내 종목행": sorted(loc["meritz"]["dom_stocks"].values()),
                                                      "원화 예수금": loc["meritz"]["krw_row"], "해외": loc["meritz"]["ovs_range"],
                                                      "해외 종목행": sorted(loc["meritz"]["ovs_stocks"].values()),
@@ -407,9 +543,10 @@ def run(apply=False):
             except Exception as e:
                 failures[ins["section"]] = f"행 삽입 실패 {ins['item']}: {type(e).__name__}"
         if inserts:
-            changes, _ = plan(vals, forms, loc, meritz, irp, failures)
+            changes, _ = plan(vals, forms, loc, meritz, irp, failures, state, today)
         apply_changes(ws, changes)
         _log(logs + changes)
+        _save_json(STATE_PATH, state)
     if failures and apply:
         tg_send(alert_text(failures))
     return report, changes, inserts, failures, alert_text(failures) if failures else None
@@ -419,14 +556,26 @@ def main():
     ap = argparse.ArgumentParser(description="보유종목 자동 기록 (기본 시험 모드)")
     ap.add_argument("--apply", action="store_true", help="시트에 실제로 쓴다")
     ap.add_argument("--dry-run", action="store_true", help="쓰지 않고 변경 예정만 출력 (기본)")
+    ap.add_argument("--today", help="시험용: 이 날짜(YYYY-MM-DD)를 오늘로 간주")
     a = ap.parse_args()
     apply = bool(a.apply and not a.dry_run)
+    try:
+        today = date.fromisoformat(a.today) if a.today else None
+    except ValueError:
+        ap.error("--today 는 YYYY-MM-DD")
     t0 = time.time()
-    report, changes, inserts, failures, alert = run(apply)
-    print(f"모드: {report['mode']}  ({round(time.time() - t0, 1)}s)")
+    report, changes, inserts, failures, alert = run(apply, today)
+    if report.get("skip"):
+        print(f"{report['today']} {report['skip']} (모드: {report['mode']})")
+        sys.exit(0)
+    print(f"모드: {report['mode']}  기준일: {report['today']}  {report.get('holiday', '')}  ({round(time.time() - t0, 1)}s)")
     if report.get("irp_cano"):
         print(f"한투 IRP 계좌: {report['irp_cano']}")
     print("API 건수:", json.dumps(report.get("api"), ensure_ascii=False))
+    if report.get("irp_check"):
+        print("IRP 검증:", json.dumps(report["irp_check"], ensure_ascii=False))
+    if report.get("zero_hold"):
+        print("예수금 0 보류:", json.dumps(report["zero_hold"], ensure_ascii=False))
     print("시트 구역:", json.dumps(report.get("loc"), ensure_ascii=False))
     print("\n구역 | 종목 | 칸 | 현재값 → 새값")
     for c in changes:
