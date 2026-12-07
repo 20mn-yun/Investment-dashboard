@@ -131,7 +131,10 @@ def fetch_batch_data(ticker_map):
 
 @app.route("/", methods=["GET"])
 def index():
-    return send_from_directory(".", "index.html")
+    # 브라우저가 첫 페이지를 저장해 두고 예전 버전을 쓰는 일을 막는다(no-store, 304 응답 안 함)
+    resp = send_from_directory(".", "index.html", conditional=False)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 _main_market_cache = {"time": 0, "data": None}
 _main_market_lock = threading.Lock()
