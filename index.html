@@ -7510,7 +7510,11 @@
             </div>`;
         }
         container.innerHTML = html;
+        renderInboxPager();
+    }
 
+    function renderInboxPager() {
+        const pager = document.getElementById('inbox-pager');
         const total = Math.ceil(_inboxTotal / _inboxPerPage);
         if (total > 1) {
             pager.style.display = 'flex';
@@ -7774,7 +7778,11 @@
 
     async function toggleInboxSave(ev, id, currentlySaved) {
         if (ev) ev.stopPropagation();
-        const next = !currentlySaved;
+        // await 뒤에는 ev.currentTarget 이 null 이 되므로 버튼을 먼저 잡아 둔다
+        const btn = ev ? (ev.currentTarget || ev.target) : null;
+        // 현재 상태는 인자가 아니라 메모리(_inboxItems) 기준 — 버튼을 다시 그리지 않으므로 인자는 낡을 수 있다
+        const item = _inboxItems.find(x => x.id === id);
+        const next = item ? !item.saved : !currentlySaved;
         try {
             const res = await fetch(API_BASE + '/api/tg-inbox/save', {
                 method: 'POST',
@@ -7782,18 +7790,32 @@
                 body: JSON.stringify({ id: id, saved: next })
             });
             if (!res.ok) return;
-            const item = _inboxItems.find(x => x.id === id);
             if (item) item.saved = next;
             if (_inboxView === 'saved' && !next) {
                 // 자료 뷰에서 저장 해제 → 목록에서 즉시 제거 + 저장 건수 갱신
                 _inboxItems = _inboxItems.filter(x => x.id !== id);
                 _inboxTotal = Math.max(0, _inboxTotal - 1);
+                const card = (btn && btn.isConnected) ? btn.closest('.inbox-card') : null;
+                if (!card || !_inboxItems.length) { renderInbox(); return; }
+                // 그 카드만 뺀다. 날짜 머리글 아래에 카드가 더 없으면 머리글도 같이 뺀다
+                const prev = card.previousElementSibling, nxt = card.nextElementSibling;
+                if (prev && prev.classList.contains('inbox-day-group') && (!nxt || nxt.classList.contains('inbox-day-group'))) prev.remove();
+                card.remove();
+                renderInboxPager();
+                return;
             }
-            renderInbox();
+            // 인박스 뷰: 목록 전체를 다시 그리지 않고 누른 별표만 바꾼다 (화면 위치 유지)
+            if (btn && btn.isConnected) {
+                btn.classList.toggle('on', next);
+                btn.textContent = next ? '★' : '☆';
+            } else {
+                renderInbox();
+            }
         } catch (e) {}
     }
 
     let _correctMenuEl = null;
+    let _correctBadgeEl = null;   // 정정 메뉴를 연 배지 (정정 후 그 배지만 바꾸기 위해 기억)
     function closeCorrectMenu() {
         if (_correctMenuEl) { _correctMenuEl.remove(); _correctMenuEl = null; }
     }
@@ -7815,6 +7837,7 @@
         menu.style.left = (r.left + window.scrollX) + 'px';
         menu.style.top = (r.bottom + window.scrollY + 4) + 'px';
         _correctMenuEl = menu;
+        _correctBadgeEl = event.currentTarget || event.target.closest('.inbox-topic-badge');
     }
 
     async function correctItem(id, topic) {
@@ -7828,7 +7851,14 @@
             if (data.error) { alert(data.error); return; }
             const it = _inboxItems.find(x => x.id === id);
             if (it) { it.topic = topic; it.manual = true; }
-            renderInbox();
+            // 목록 전체를 다시 그리지 않고 그 배지만 바꾼다 (화면 위치 유지)
+            const badge = _correctBadgeEl;
+            if (badge && badge.isConnected) {
+                badge.classList.remove('unclassified');
+                badge.innerHTML = inboxEsc(topic) + '<span class="manual-chk">✓</span>';
+            } else {
+                renderInbox();
+            }
         } catch (e) { alert('정정 실패'); }
     }
 
