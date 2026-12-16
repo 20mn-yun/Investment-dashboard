@@ -1594,6 +1594,64 @@ def get_filing_section(rcept_no: str, idx: int, offset: int = 0) -> dict:
     return d
 
 
+def _foreign_flow(ind, days):
+    items = {i.get("id"): i for i in (ind or {}).get("items") or [] if isinstance(i, dict)}
+    fx = items.get("kospi_foreign_net")
+    s = (fx or {}).get("series") or {}
+    dates = s.get("dates") or []
+    if not fx or not fx.get("available") or not dates:
+        return {"ok": False, "error": "no_data", "message": "코스피 외국인 순매수 저장본이 없습니다"}
+    vals = s.get("values") or []
+    mas = s.get("ma_4w") or []
+    rows = []
+    for i, dt in enumerate(dates):
+        net = vals[i] if i < len(vals) else None
+        ma = mas[i] if i < len(mas) else None
+        vs = None if ma is None or net is None else ("above" if net > ma else "below")
+        rows.append({"date": dt, "net": net, "ma_4w": ma, "vs_ma_4w": vs})
+    weeks = {}
+    for r in rows:
+        d0 = date.fromisoformat(r["date"])
+        ws = (d0 - timedelta(days=d0.weekday())).isoformat()
+        w = weeks.setdefault(ws, {"week_start": ws, "first_date": r["date"], "last_date": r["date"], "days": 0, "net_sum": 0.0,
+                                  "above_days": 0, "below_days": 0})
+        w["first_date"] = min(w["first_date"], r["date"])
+        w["last_date"] = max(w["last_date"], r["date"])
+        w["days"] += 1
+        w["net_sum"] += r["net"] or 0
+        if r["vs_ma_4w"] == "above":
+            w["above_days"] += 1
+        elif r["vs_ma_4w"] == "below":
+            w["below_days"] += 1
+    weekly = [dict(w, net_sum=round(w["net_sum"], 2)) for _, w in sorted(weeks.items())][1:]
+    inv = items.get("kospi_investor_net") or {}
+    il = inv.get("latest") if isinstance(inv.get("latest"), dict) else None
+    investors = {"date": inv.get("latest_date"), "individual": il.get("individual"), "foreign": il.get("foreign"),
+                 "institution": il.get("institution")} if il else None
+    return {"ok": True, "unit": "조원", "as_of": fx.get("latest_date"), "updated_at": (ind or {}).get("updated_at"),
+            "today": {"net": fx.get("latest"), "ma_4w": fx.get("ma_4w"), "vs_ma_4w": fx.get("vs_ma_4w")},
+            "daily": rows[-days:], "weekly": weekly,
+            "cum_2y": fx.get("cum_2y"), "cum_window_start": fx.get("cum_window_start"), "investors": investors}
+
+
+@mcp.tool
+def get_foreign_flow(days: int = 20) -> dict:
+    """코스피 외국인 순매수(조원)와 4주 이동평균(20영업일 평균) 조회. vs_ma_4w 는 당일 순매수가 4주 이평보다 크면 above, 아니면 below.
+    daily 는 일별 표, weekly 는 월요일 시작 주간 합계(net_sum)와 4주 이평 상회·하회 일수. days 는 일별 표 길이(기본 20, 최대 90).
+    investors 는 같은 날 개인·외국인·기관 순매수. 값은 주요지표 탭과 같은 저장본이며 새로 수집하지 않음."""
+    require_allowed_email()
+    try:
+        n = max(1, min(90, int(days)))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "bad_request", "message": "days 는 정수"}
+    d, err = _api("/api/indicators", timeout=15)
+    if err:
+        return err
+    out = _foreign_flow(d, n)
+    log.info("get_foreign_flow as_of=%s days=%d", out.get("as_of"), n)
+    return out
+
+
 @mcp.tool
 def get_youtube_transcript(url: str, offset: int = 0) -> dict:
     """유튜브 영상의 자막(스크립트) 본문. 문단 앞 [mm:ss] 는 영상 시각. 긴 영상은 next_offset 이 null 이 될 때까지 이어 읽을 것(결론은 끝부분에 있는 경우가 많다). 자막이 없는 영상은 no_transcript."""
