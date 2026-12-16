@@ -14,7 +14,7 @@ import watchlist as watchlist_store
 
 _BD = os.path.dirname(os.path.abspath(__file__))
 VIEWS_DIR = os.path.join(_BD, "market_views")
-SOURCES = [("alsangmu", "알상무"), ("anmulla", "안물라"), ("yoonjiho", "윤지호")]
+SOURCES = [("alsangmu", "알상무"), ("anmulla", "안물라"), ("yoonjiho", "윤지호"), ("kimtak", "김탁")]
 RE_SOURCES = [("re_kimkyungmin", "김경민"), ("re_kimhakryul", "김학렬"), ("re_wolbu", "월부(너나위)"), ("re_etc", "기타")]
 CATEGORIES = {"stock": SOURCES, "realestate": RE_SOURCES}
 SOURCE_KEYS = [k for srcs in CATEGORIES.values() for k, _ in srcs]

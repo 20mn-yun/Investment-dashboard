@@ -707,12 +707,12 @@ def save_note(market: str, code: str, field: str, text: str, date_memo: str = ""
 
 
 # ---------------------------------------------------------------- ⑩ 주식시황 정리
-MV_SOURCE_KO = {"알상무": "alsangmu", "안물라": "anmulla", "윤지호": "yoonjiho"}
+MV_SOURCE_KO = {"알상무": "alsangmu", "안물라": "anmulla", "윤지호": "yoonjiho", "김탁": "kimtak", "탁튜브": "kimtak"}
 
 
 @mcp.tool
 def save_market_view(source: str, date: str, program: str, one_line: str, buy_plan: str, comments: list[dict], full_md: str) -> dict:
-    """주식시황 정리 저장. source 는 alsangmu|anmulla|yoonjiho (한글 알상무/안물라/윤지호도 허용), date 는 방송일 YYYY-MM-DD,
+    """주식시황 정리 저장. source 는 alsangmu|anmulla|yoonjiho|kimtak (한글 알상무/안물라/윤지호/김탁도 허용), date 는 방송일 YYYY-MM-DD,
     program 은 방송명(예: 지표추적자). one_line=한 줄 요약, buy_plan=매수계획(마크다운), comments=[{name, level, comment}] 종목·지수별 발언,
     full_md=정리 전문(마크다운). 같은 source·date·program 이면 덮어쓴다."""
     require_allowed_email()
@@ -731,7 +731,7 @@ def save_market_view(source: str, date: str, program: str, one_line: str, buy_pl
 
 @mcp.tool
 def get_market_views(source: str = "", id: str = "") -> dict:
-    """주식시황 정리 읽기. id 를 주면 그 항목 전체(full_md 포함). 없으면 출처별 최신 정리(full_md 제외)와 지난 방송 목록. source(alsangmu|anmulla|yoonjiho, 한글 허용)로 한 출처만."""
+    """주식시황 정리 읽기. id 를 주면 그 항목 전체(full_md 포함). 없으면 출처별 최신 정리(full_md 제외)와 지난 방송 목록. source(alsangmu|anmulla|yoonjiho|kimtak, 한글 허용)로 한 출처만."""
     require_allowed_email()
     if (id or "").strip():
         d, err = _api("/api/market-views/item", {"id": id.strip()}, timeout=15)
