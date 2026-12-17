@@ -28,6 +28,7 @@ DB_PATH = os.path.join(CACHE_DIR, "realestate.db")
 BASELINE_PATH = os.path.join(CACHE_DIR, "realestate_summary.json")
 LISTINGS_SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_listings_summary.json")
 STATE_PATH = os.path.join(CACHE_DIR, "realestate_listings_state.json")
+LOCK_PATH = os.path.join(CACHE_DIR, "realestate_listings.lock")
 DART_CFG_PATH = os.path.join(_BD, "dart_monitor_config.json")
 ENV_PATH = os.path.join(_BD, ".env")
 
@@ -824,6 +825,16 @@ def main():
     if a.test_alert:
         return test_alert()
     if a.once or a.dry_run:
+        lock = None
+        if a.once:
+            import fcntl
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            lock = open(LOCK_PATH, "w")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print("다른 매물 수집이 진행 중 — 이번 실행은 건너뜀")
+                return 4
         code, results, period_label = run(dry=a.dry_run, only=a.only)
         if a.dry_run:
             print_results(results, period_label)

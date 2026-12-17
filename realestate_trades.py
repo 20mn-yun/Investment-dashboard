@@ -461,8 +461,8 @@ def target(area_summary, basis="avg"):
 
 
 def _lawd_months(con, lawd):
-    r = con.execute("SELECT COUNT(*), MIN(deal_ymd), MAX(deal_ymd) FROM trade_months WHERE lawd_cd=?", (lawd,)).fetchone()
-    return {"months": r[0], "from": r[1], "to": r[2]}
+    r = con.execute("SELECT COUNT(*), MIN(deal_ymd), MAX(deal_ymd), MAX(fetched_at) FROM trade_months WHERE lawd_cd=?", (lawd,)).fetchone()
+    return {"months": r[0], "from": r[1], "to": r[2], "fetched_at": r[3]}
 
 
 def compute_summary(cfg=None):

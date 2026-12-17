@@ -1,0 +1,672 @@
+"""부동산 매물 추적 탭의 서버 쪽 로직(대시보드 app.py 에서 import).
+
+playwright 는 import 하지 않는다. 네이버 단지 정보·매물 수집은 .venv-realestate 파이썬으로
+realestate_listings.py 를 별도 프로세스로 부르고, 실거래 백필은 realestate_trades.py 를 별도 프로세스로 부른다.
+"""
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from datetime import date, datetime
+from urllib.parse import parse_qs, unquote, urlparse
+
+import requests
+
+from watchlist import atomic_write_json
+
+_BD = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(_BD, "realestate_config.json")
+EXAMPLE_PATH = os.path.join(_BD, "realestate_config.example.json")
+CACHE_DIR = os.path.join(_BD, "cache")
+DB_PATH = os.path.join(CACHE_DIR, "realestate.db")
+SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_summary.json")
+LISTINGS_SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_listings_summary.json")
+MANUAL_RUNS_PATH = os.path.join(CACHE_DIR, "realestate_manual_runs.json")
+LOG_DIR = os.path.join(_BD, "logs")
+VENV_PY = os.path.join(_BD, ".venv-realestate", "bin", "python")
+LISTINGS_PY = os.path.join(_BD, "realestate_listings.py")
+TRADES_PY = os.path.join(_BD, "realestate_trades.py")
+ARTICLE_LINK = "https://fin.land.naver.com/articles/{}"
+COMPLEX_LINK = "https://fin.land.naver.com/complexes/{}"
+BACKFILL_FROM = "200601"
+MANUAL_LIMIT = 3
+PREVIEW_TTL = 3600
+COMPLEX_INFO_TIMEOUT = 240
+
+SEOUL_GU = {
+    "11110": "종로구", "11140": "중구", "11170": "용산구", "11200": "성동구", "11215": "광진구",
+    "11230": "동대문구", "11260": "중랑구", "11290": "성북구", "11305": "강북구", "11320": "도봉구",
+    "11350": "노원구", "11380": "은평구", "11410": "서대문구", "11440": "마포구", "11470": "양천구",
+    "11500": "강서구", "11530": "구로구", "11545": "금천구", "11560": "영등포구", "11590": "동작구",
+    "11620": "관악구", "11650": "서초구", "11680": "강남구", "11710": "송파구", "11740": "강동구",
+}
+DEFAULT_AREA_LABELS = {"58", "59", "60", "83", "84", "85"}
+
+_cfg_lock = threading.Lock()
+_jobs_lock = threading.Lock()
+_jobs = {}
+_previews = {}
+
+
+class TrackerError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def load_config():
+    cfg = _read_json(CONFIG_PATH, None)
+    if cfg is None:
+        cfg = _read_json(EXAMPLE_PATH, {"complexes": []})
+    cfg.setdefault("complexes", [])
+    return cfg
+
+
+def _save_config(cfg):
+    atomic_write_json(CONFIG_PATH, cfg)
+
+
+LZ_KEY = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-$"
+
+
+def lz_decompress_uri(s):
+    s = (s or "").replace(" ", "+")
+    try:
+        vals = [LZ_KEY.index(c) for c in s]
+    except ValueError:
+        return None
+    if not vals:
+        return ""
+    return _lz_decompress(len(vals), 32, lambda i: vals[i])
+
+
+def _lz_decompress(length, reset, get):
+    dictionary = {0: 0, 1: 1, 2: 2}
+    enlarge, dict_size, num_bits = 4, 4, 3
+    result = []
+    data = {"val": get(0), "pos": reset, "index": 1}
+
+    def bits(n):
+        r, p, mx = 0, 1, 1 << n
+        while p != mx:
+            resb = data["val"] & data["pos"]
+            data["pos"] >>= 1
+            if data["pos"] == 0:
+                data["pos"] = reset
+                data["val"] = get(data["index"]) if data["index"] < length else 0
+                data["index"] += 1
+            r |= (1 if resb > 0 else 0) * p
+            p <<= 1
+        return r
+
+    nxt = bits(2)
+    if nxt == 0:
+        c = chr(bits(8))
+    elif nxt == 1:
+        c = chr(bits(16))
+    else:
+        return ""
+    dictionary[3] = c
+    w = c
+    result.append(c)
+    while True:
+        if data["index"] > length:
+            return ""
+        c = bits(num_bits)
+        if c == 0:
+            dictionary[dict_size] = chr(bits(8))
+            dict_size += 1
+            c = dict_size - 1
+            enlarge -= 1
+        elif c == 1:
+            dictionary[dict_size] = chr(bits(16))
+            dict_size += 1
+            c = dict_size - 1
+            enlarge -= 1
+        elif c == 2:
+            return "".join(result)
+        if enlarge == 0:
+            enlarge = 1 << num_bits
+            num_bits += 1
+        if c in dictionary:
+            entry = dictionary[c]
+        elif c == dict_size:
+            entry = w + w[0]
+        else:
+            return None
+        result.append(entry)
+        dictionary[dict_size] = w + entry[0]
+        dict_size += 1
+        enlarge -= 1
+        w = entry
+        if enlarge == 0:
+            enlarge = 1 << num_bits
+            num_bits += 1
+
+
+def _complex_no_from_finland(url):
+    u = urlparse(url)
+    if u.scheme != "https" or u.hostname != "fin.land.naver.com":
+        raise TrackerError("fin.land.naver.com 주소가 아님")
+    m = re.match(r"^/complexes/(\d{1,12})(?:/|$)", u.path)
+    if m:
+        return m.group(1)
+    q = parse_qs(u.query)
+    for k in ("complexNumber", "complexNo", "complexId"):
+        if q.get(k) and re.fullmatch(r"\d{1,12}", q[k][0]):
+            return q[k][0]
+    for layer in q.get("layer", []):
+        decoded = lz_decompress_uri(unquote(layer)) or lz_decompress_uri(layer)
+        if not decoded:
+            continue
+        m = re.search(r'"complex(?:Id|Number|No)"\s*:\s*"?(\d{1,12})', decoded)
+        if m:
+            return m.group(1)
+    raise TrackerError("주소에서 단지 번호를 찾지 못함(단지 상세 화면의 링크를 넣어 주세요)")
+
+
+def parse_naver_link(url):
+    url = (url or "").strip()
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise TrackerError("링크 형식이 아님")
+    if u.hostname == "naver.me":
+        try:
+            r = requests.get("https://naver.me" + u.path, allow_redirects=False, timeout=10,
+                             headers={"User-Agent": "Mozilla/5.0"})
+        except requests.RequestException as e:
+            raise TrackerError(f"줄임 링크 확인 실패: {type(e).__name__}", 502)
+        loc = r.headers.get("Location", "")
+        if r.status_code not in (301, 302, 303, 307, 308) or not loc:
+            raise TrackerError(f"줄임 링크가 이동하지 않음(HTTP {r.status_code})")
+        if urlparse(loc).hostname != "fin.land.naver.com":
+            raise TrackerError("줄임 링크의 이동 주소가 네이버 부동산(fin.land.naver.com)이 아님")
+        return _complex_no_from_finland(loc)
+    return _complex_no_from_finland(url)
+
+
+def run_complex_info(complex_no):
+    if not os.path.exists(VENV_PY):
+        raise TrackerError(".venv-realestate 가 없음(docs/RESTORE.md 의 가상환경 만들기 참고)", 500)
+    try:
+        p = subprocess.run([VENV_PY, LISTINGS_PY, "--complex-info", str(complex_no)], cwd=_BD,
+                           capture_output=True, text=True, timeout=COMPLEX_INFO_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise TrackerError("네이버 단지 정보 확인 시간 초과", 504)
+    lines = [ln for ln in (p.stdout or "").splitlines() if ln.strip().startswith("{")]
+    if not lines:
+        raise TrackerError(f"네이버 단지 정보 확인 실패(코드 {p.returncode})", 502)
+    d = json.loads(lines[-1])
+    if not d.get("ok"):
+        raise TrackerError(f"네이버 단지 정보 확인 실패: {d.get('error')}", 502)
+    return d
+
+
+def area_options(pyeong_types):
+    groups = {}
+    for t in pyeong_types or []:
+        ex = t.get("exclusive")
+        if ex is None:
+            continue
+        label = str(int(float(ex)))
+        g = groups.setdefault(label, {"label": label, "excl_min": float(label), "excl_max": float(label) + 1.0,
+                                      "types": [], "households": 0})
+        g["types"].append(f"{t.get('name')}({ex}㎡)")
+        g["households"] += t.get("households") or 0
+    out = sorted(groups.values(), key=lambda g: float(g["label"]))
+    for g in out:
+        g["name"] = f"전용 {g['label']}㎡"
+        g["default"] = g["label"] in DEFAULT_AREA_LABELS
+    return out
+
+
+def _db():
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    return con
+
+
+def lawd_status(lawd):
+    job = _job_state(f"backfill-{lawd}")
+    if job and job["running"]:
+        return {"status": "collecting", "note": "실거래 수집 중"}
+    prog = os.path.join(CACHE_DIR, f"realestate_trades_progress_{lawd}.json")
+    months, fetched = 0, None
+    if os.path.exists(DB_PATH):
+        con = _db()
+        try:
+            r = con.execute("SELECT COUNT(*), MAX(fetched_at) FROM trade_months WHERE lawd_cd=?", (lawd,)).fetchone()
+            months, fetched = r[0], r[1]
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
+    if job and job.get("rc") not in (None, 0):
+        return {"status": "failed", "note": f"실거래 수집 실패(코드 {job['rc']})", "months": months, "fetched_at": fetched}
+    if os.path.exists(prog):
+        return {"status": "interrupted", "note": "실거래 수집이 중간에 멈춤", "months": months, "fetched_at": fetched}
+    if months == 0:
+        return {"status": "no_data", "note": "실거래 없음(수집 필요)", "months": 0, "fetched_at": None}
+    return {"status": "ok", "months": months, "fetched_at": fetched}
+
+
+def molit_candidates(lawd, umd_cd):
+    if not os.path.exists(DB_PATH):
+        return []
+    con = _db()
+    try:
+        rows = con.execute("SELECT apt_nm, umd_nm, jibun, build_year, COUNT(*), MIN(deal_date), MAX(deal_date) FROM apt_trades "
+                           "WHERE lawd_cd=? AND umd_cd=? GROUP BY apt_nm ORDER BY apt_nm", (lawd, umd_cd)).fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        con.close()
+    return [{"apt_nm": r[0], "umd_nm": r[1], "jibun": r[2], "build_year": r[3], "trades": r[4], "first": r[5], "last": r[6]}
+            for r in rows]
+
+
+def _norm(s):
+    return re.sub(r"\s+", "", s or "")
+
+
+def auto_molit(cands, name):
+    if len(cands) == 1 and _norm(cands[0]["apt_nm"]) == _norm(name):
+        return [cands[0]["apt_nm"]]
+    return []
+
+
+def preview(url):
+    no = parse_naver_link(url)
+    cfg = load_config()
+    dup = any(str(c.get("naver_complex_no")) == no for c in cfg["complexes"])
+    info = run_complex_info(no)
+    addr = info.get("address") or {}
+    legal = str(addr.get("legalDivisionNumber") or "")
+    lawd, umd = legal[:5], legal[5:10]
+    if lawd not in SEOUL_GU:
+        raise TrackerError(f"서울 25개 구 밖의 단지는 추가할 수 없음(법정동코드 {legal or '없음'})")
+    st = lawd_status(lawd)
+    cands = molit_candidates(lawd, umd) if st["status"] == "ok" else []
+    item = {
+        "complex_no": no, "name": info.get("name"), "type": info.get("type"),
+        "address": " ".join(x for x in (addr.get("city"), addr.get("division"), addr.get("sector"), addr.get("jibun")) if x),
+        "road_address": addr.get("roadName"), "legal_code": legal, "lawd_cd": lawd, "umd_cd": umd, "gu_name": SEOUL_GU[lawd],
+        "households": info.get("households"), "dong_count": info.get("dong_count"), "use_approval_date": info.get("use_approval_date"),
+        "naver_url": COMPLEX_LINK.format(no), "areas": area_options(info.get("pyeong_types")),
+        "molit": {"status": st["status"], "note": st.get("note"), "candidates": cands, "auto": auto_molit(cands, info.get("name"))},
+        "duplicate": dup, "backfill_needed": st["status"] != "ok",
+    }
+    _previews[no] = (time.time(), item)
+    return item
+
+
+def _cached_preview(no):
+    hit = _previews.get(str(no))
+    if not hit or time.time() - hit[0] > PREVIEW_TTL:
+        raise TrackerError("미리보기가 없거나 오래됨 — 링크 확인부터 다시 해 주세요")
+    return hit[1]
+
+
+def _clean_filters(f):
+    f = f or {}
+    mf = f.get("min_floor")
+    if mf in ("", None):
+        mf = None
+    else:
+        try:
+            mf = int(mf)
+        except (TypeError, ValueError):
+            raise TrackerError("최저 층은 숫자")
+        if not 1 <= mf <= 80:
+            raise TrackerError("최저 층은 1~80")
+    dongs = f.get("exclude_dongs") or []
+    if isinstance(dongs, str):
+        dongs = re.split(r"[\s,]+", dongs)
+    dongs = [re.sub(r"동$", "", str(d).strip()) for d in dongs if str(d).strip()]
+    if any(not re.fullmatch(r"[0-9A-Za-z가-힣-]{1,10}", d) for d in dongs):
+        raise TrackerError("제외 동 형식이 올바르지 않음")
+    return {"min_floor": mf, "exclude_dongs": sorted(set(dongs))}
+
+
+def _pick_areas(options, labels):
+    labels = [str(x) for x in (labels or [])]
+    by = {o["label"]: o for o in options}
+    bad = [x for x in labels if x not in by]
+    if bad:
+        raise TrackerError(f"없는 평형: {', '.join(bad)}")
+    if not labels:
+        raise TrackerError("평형을 하나 이상 골라 주세요")
+    return [{"label": by[x]["label"], "excl_min": by[x]["excl_min"], "excl_max": by[x]["excl_max"]} for x in labels]
+
+
+def _pick_molit(lawd, umd, names):
+    names = [str(n) for n in (names or []) if str(n).strip()]
+    if not names:
+        return []
+    allowed = {c["apt_nm"] for c in molit_candidates(lawd, umd)}
+    bad = [n for n in names if n not in allowed]
+    if bad:
+        raise TrackerError(f"국토부 단지명 후보에 없는 이름: {', '.join(bad)}")
+    return sorted(set(names))
+
+
+def add_complex(payload):
+    payload = payload or {}
+    no = str(payload.get("complex_no") or "")
+    pv = _cached_preview(no)
+    with _cfg_lock:
+        cfg = load_config()
+        if any(str(c.get("naver_complex_no")) == no for c in cfg["complexes"]):
+            raise TrackerError("이미 추가된 단지", 409)
+        cx = {
+            "key": f"naver-{no}", "name": pv["name"], "naver_complex_no": no, "naver_url": pv["naver_url"],
+            "lawd_cd": pv["lawd_cd"], "umd_cd": pv["umd_cd"],
+            "molit_names": _pick_molit(pv["lawd_cd"], pv["umd_cd"], payload.get("molit_names")),
+            "areas": _pick_areas(pv["areas"], payload.get("areas")),
+            "area_options": [{k: o[k] for k in ("label", "excl_min", "excl_max", "types")} for o in pv["areas"]],
+            "filters": _clean_filters(payload.get("filters")),
+            "address": pv["address"],
+            "added_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        cfg["complexes"].append(cx)
+        _save_config(cfg)
+    st = lawd_status(cx["lawd_cd"])
+    started = False
+    if st["status"] in ("no_data", "interrupted", "failed"):
+        started = start_backfill(cx["lawd_cd"])
+    recompute_summary()
+    return {"complex": cx, "backfill_started": started, "trades_status": lawd_status(cx["lawd_cd"])}
+
+
+def _find(cfg, key):
+    for c in cfg["complexes"]:
+        if c.get("key") == key:
+            return c
+    raise TrackerError("없는 단지", 404)
+
+
+def update_complex(key, payload):
+    payload = payload or {}
+    with _cfg_lock:
+        cfg = load_config()
+        cx = _find(cfg, key)
+        if "filters" in payload:
+            cx["filters"] = _clean_filters(payload.get("filters"))
+        if "areas" in payload:
+            opts = cx.get("area_options") or [dict(a, types=[]) for a in cx.get("areas", [])]
+            cx["areas"] = _pick_areas(opts, payload.get("areas"))
+        if "molit_names" in payload:
+            umd = cx.get("umd_cd")
+            if not umd:
+                raise TrackerError("이 단지는 법정동 코드가 없어 화면에서 단지명을 바꿀 수 없음(설정 파일에서 수정)")
+            cx["molit_names"] = _pick_molit(cx["lawd_cd"], umd, payload.get("molit_names"))
+        _save_config(cfg)
+    recompute_summary()
+    return {"complex": cx}
+
+
+def delete_complex(key):
+    with _cfg_lock:
+        cfg = load_config()
+        cx = _find(cfg, key)
+        cfg["complexes"] = [c for c in cfg["complexes"] if c.get("key") != key]
+        _save_config(cfg)
+    recompute_summary()
+    return {"removed": cx.get("key")}
+
+
+def recompute_summary():
+    import realestate_trades
+    return realestate_trades.write_summary()
+
+
+def _job_state(name):
+    with _jobs_lock:
+        j = _jobs.get(name)
+        if not j:
+            return None
+        return {"running": j["proc"].poll() is None if j.get("proc") else j.get("running", False), "rc": j.get("rc"),
+                "started": j["started"], "finished": j.get("finished"), "log": j["log"]}
+
+
+def _start_job(name, args, log_name, after=None):
+    with _jobs_lock:
+        j = _jobs.get(name)
+        if j and j.get("proc") and j["proc"].poll() is None:
+            return False
+        os.makedirs(LOG_DIR, exist_ok=True)
+        log = os.path.join(LOG_DIR, log_name)
+        logf = open(log, "a", encoding="utf-8")
+        logf.write(f"\n===== {datetime.now().isoformat(timespec='seconds')} {' '.join(os.path.basename(a) for a in args)}\n")
+        logf.flush()
+        proc = subprocess.Popen(args, cwd=_BD, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        _jobs[name] = {"proc": proc, "started": datetime.now().isoformat(timespec="seconds"), "log": os.path.relpath(log, _BD)}
+
+    def wait():
+        rc = proc.wait()
+        logf.close()
+        with _jobs_lock:
+            _jobs[name]["rc"] = rc
+            _jobs[name]["finished"] = datetime.now().isoformat(timespec="seconds")
+        if after:
+            try:
+                after(rc)
+            except Exception as e:
+                with open(log, "a", encoding="utf-8") as f:
+                    f.write(f"후처리 실패: {type(e).__name__}: {e}\n")
+
+    threading.Thread(target=wait, daemon=True).start()
+    return True
+
+
+def _after_backfill(lawd):
+    def after(rc):
+        if rc != 0:
+            return
+        with _cfg_lock:
+            cfg = load_config()
+            changed = False
+            for c in cfg["complexes"]:
+                if c.get("lawd_cd") == lawd and not c.get("molit_names") and c.get("umd_cd"):
+                    auto = auto_molit(molit_candidates(lawd, c["umd_cd"]), c.get("name"))
+                    if auto:
+                        c["molit_names"] = auto
+                        changed = True
+            if changed:
+                _save_config(cfg)
+        recompute_summary()
+    return after
+
+
+def start_backfill(lawd):
+    if lawd not in SEOUL_GU:
+        raise TrackerError("서울 25개 구가 아님")
+    return _start_job(f"backfill-{lawd}", [sys.executable, TRADES_PY, "--backfill", f"--from={BACKFILL_FROM}", f"--lawd={lawd}"],
+                      f"realestate_backfill_{lawd}.log", _after_backfill(lawd))
+
+
+def backfill_for(key):
+    cx = _find(load_config(), key)
+    st = lawd_status(cx["lawd_cd"])
+    if st["status"] == "collecting":
+        return {"started": False, "trades_status": st}
+    if st["status"] == "ok":
+        raise TrackerError("이미 실거래가 있음(매일 갱신으로 이어짐)", 409)
+    return {"started": start_backfill(cx["lawd_cd"]), "trades_status": lawd_status(cx["lawd_cd"])}
+
+
+def manual_runs():
+    d = _read_json(MANUAL_RUNS_PATH, {})
+    used = d.get("count", 0) if d.get("date") == date.today().isoformat() else 0
+    job = _job_state("listings-manual")
+    return {"used": used, "limit": MANUAL_LIMIT, "left": max(0, MANUAL_LIMIT - used),
+            "running": bool(job and job["running"]), "last": job}
+
+
+def collect_now(key):
+    cx = _find(load_config(), key)
+    if not os.path.exists(VENV_PY):
+        raise TrackerError(".venv-realestate 가 없음", 500)
+    m = manual_runs()
+    if m["running"]:
+        raise TrackerError("지금 수집이 이미 진행 중", 409)
+    if m["left"] <= 0:
+        raise TrackerError(f"오늘 수동 수집 {MANUAL_LIMIT}회를 다 썼음(매일 오후 6시에 자동 수집)", 429)
+    started = _start_job("listings-manual", [VENV_PY, LISTINGS_PY, "--once", "--only", str(cx["naver_complex_no"])],
+                         "realestate_listings_manual.log")
+    if started:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        atomic_write_json(MANUAL_RUNS_PATH, {"date": date.today().isoformat(), "count": m["used"] + 1})
+    return {"started": started, "manual": manual_runs()}
+
+
+def _floor_kind(text):
+    m = re.match(r"\s*(-?\d+|[저중고])\s*/\s*(\d+)", text or "")
+    if not m:
+        return None, None
+    v = m.group(1)
+    return (None, v) if v in "저중고" else (int(v), None)
+
+
+def _passes(filters, it):
+    f = filters or {}
+    if f.get("exclude_dongs") and str(it.get("dong") or "") in {str(d) for d in f["exclude_dongs"]}:
+        return False
+    if f.get("min_floor") is not None and it.get("floor") is not None and it["floor"] < int(f["min_floor"]):
+        return False
+    return True
+
+
+def _level(price, target):
+    if not target or target.get("status") == "none" or not target.get("amount"):
+        return None
+    d = target.get("discounts") or {}
+    if d.get("15") is not None and price <= d["15"]:
+        return 2
+    if d.get("10") is not None and price <= d["10"]:
+        return 1
+    return 0
+
+
+def _pct(a, b):
+    return None if (a is None or not b) else round((a / b - 1) * 100, 1)
+
+
+def _min_of(items, target):
+    if not items:
+        return None
+    p = min(x["price"] for x in items)
+    same = [x for x in items if x["price"] == p]
+    return {"price": p, "count_at_min": len(same), "low": all(x.get("low") for x in same),
+            "check": all(x.get("check") for x in same), "level": _level(p, target)}
+
+
+def _trade(t):
+    if not t:
+        return None
+    return {k: t.get(k) for k in ("date", "apt_nm", "dong", "floor", "area", "amount", "registered")}
+
+
+def _avg_block(b):
+    a = (b or {}).get("avg") or {}
+    return {"status": a.get("status"), "avg": a.get("avg"), "count": a.get("count"), "window_days": a.get("window_days"),
+            "fallback": a.get("fallback"), "discounts": a.get("discounts"),
+            "trades": [_trade(t) for t in a.get("trades") or []]}
+
+
+def tracker_payload(refresh=False):
+    if refresh:
+        recompute_summary()
+    cfg = load_config()
+    summ = _read_json(SUMMARY_PATH, {"complexes": []})
+    lsum = _read_json(LISTINGS_SUMMARY_PATH, {"complexes": {}})
+    low_max = int(cfg.get("low_floor_max", 3))
+    by_key = {c.get("key"): c for c in summ.get("complexes", [])}
+    complexes, rows = [], []
+    for cx in cfg["complexes"]:
+        key = cx.get("key")
+        sc = by_key.get(key) or {}
+        lc = (lsum.get("complexes") or {}).get(key) or {}
+        st = lawd_status(cx.get("lawd_cd")) if cx.get("lawd_cd") else {"status": "no_data"}
+        complexes.append({
+            "key": key, "name": cx.get("name"), "naver_complex_no": cx.get("naver_complex_no"),
+            "naver_url": cx.get("naver_url") or COMPLEX_LINK.format(cx.get("naver_complex_no")),
+            "lawd_cd": cx.get("lawd_cd"), "gu_name": SEOUL_GU.get(cx.get("lawd_cd"), ""), "umd_cd": cx.get("umd_cd"),
+            "address": cx.get("address"), "molit_names": cx.get("molit_names") or [],
+            "molit_candidates": molit_candidates(cx["lawd_cd"], cx["umd_cd"]) if cx.get("umd_cd") and st["status"] == "ok" else None,
+            "areas": [str(a.get("label")) for a in cx.get("areas", [])],
+            "area_options": cx.get("area_options") or [dict(a, types=[]) for a in cx.get("areas", [])],
+            "filters": cx.get("filters") or {"min_floor": None, "exclude_dongs": []},
+            "trades_status": st, "listings_collected_at": lc.get("collected_at"), "added_at": cx.get("added_at"),
+        })
+        sareas = {str(a.get("label")): a for a in sc.get("areas", [])}
+        for area in cx.get("areas", []):
+            label = str(area.get("label"))
+            a = sareas.get(label) or {}
+            target = a.get("target")
+            period, all_time, prev = a.get("period") or {}, a.get("all_time") or {}, a.get("prev_peak") or {}
+            la = (lc.get("areas") or {}).get(label) or {}
+            listings = []
+            for it in la.get("listings", []):
+                it = dict(it)
+                it["passes_filters"] = _passes(cx.get("filters"), it)
+                if it.get("floor") is not None:
+                    it["low"] = it["floor"] <= low_max
+                else:
+                    it["low"] = _floor_kind(it.get("floor_text"))[1] == "저"
+                it["level"] = _level(it["price"], target)
+                it["link"] = ARTICLE_LINK.format(it.get("rep_article_no"))
+                listings.append(it)
+            active = [x for x in listings if x["passes_filters"]]
+            ten = [x for x in active if x.get("tenant")]
+            nor = [x for x in active if not x.get("tenant")]
+            min_all = min((x["price"] for x in active), default=None)
+            avg = (period.get("avg") or {}).get("avg") if (period.get("avg") or {}).get("status") == "ok" else None
+            pmax = (period.get("max") or {}) if period.get("status") == "ok" else {}
+            prev_max = (prev.get("max") or {}) if prev.get("status") == "ok" else {}
+            prev_avg = (prev.get("avg") or {}).get("avg") if (prev.get("avg") or {}).get("status") == "ok" else None
+            for it in listings:
+                it["pct_avg"] = _pct(it["price"], avg)
+                it["pct_max"] = _pct(it["price"], pmax.get("amount"))
+            recent = (a.get("recent_trades") or [None])[0]
+            rows.append({
+                "key": key, "name": cx.get("name"), "label": label, "area_name": f"전용 {label}㎡",
+                "basis": {"status": "ok" if avg else "none", "note": None if avg else "기준 없음",
+                          "reason": None if avg else ("거래 부족" if (period.get("avg") or {}).get("status") == "insufficient" else "거래 없음"),
+                          "avg": avg, "count": (period.get("avg") or {}).get("count"), "window_days": (period.get("avg") or {}).get("window_days"),
+                          "fallback": (period.get("avg") or {}).get("fallback"),
+                          "d10": ((target or {}).get("discounts") or {}).get("10") if avg else None,
+                          "d15": ((target or {}).get("discounts") or {}).get("15") if avg else None},
+                "listings": {"min_tenant": _min_of(ten, target), "min_normal": _min_of(nor, target), "min_all": min_all,
+                             "pct_avg": _pct(min_all, avg), "count_tenant": len(ten), "count_normal": len(nor),
+                             "count_check": sum(1 for x in ten if x.get("check")), "count_filtered": len(listings) - len(active),
+                             "collected_at": lc.get("collected_at")},
+                "period_max": {"amount": pmax.get("amount"), "date": pmax.get("date"), "registered": pmax.get("registered"),
+                               "d10": (pmax.get("discounts") or {}).get("10"), "d15": (pmax.get("discounts") or {}).get("15"),
+                               "pct": _pct(min_all, pmax.get("amount"))} if pmax else None,
+                "all_time": {"max": _trade(all_time.get("max")) if all_time.get("status") == "ok" else None,
+                             "avg": {k: v for k, v in _avg_block(all_time).items() if k != "trades"}},
+                "prev_peak": {"max": _trade(prev_max) if prev_max else None, "pct": _pct(min_all, prev_max.get("amount")),
+                              "avg": {k: v for k, v in _avg_block(prev).items() if k != "trades"}, "pct_avg": _pct(min_all, prev_avg)},
+                "recent": _trade(recent), "trades_fetched_at": st.get("fetched_at"), "listings_collected_at": lc.get("collected_at"),
+                "detail": {"listings": listings, "recent_trades": [_trade(t) for t in a.get("recent_trades") or []],
+                           "avg_trades": {"period": _avg_block(period)["trades"], "all_time": _avg_block(all_time)["trades"],
+                                          "prev_peak": _avg_block(prev)["trades"]}},
+            })
+    return {
+        "generated_at": datetime.now().isoformat(timespec="seconds"), "summary_generated_at": summ.get("generated_at"),
+        "labels": summ.get("baselines") or {k: v.get("label") for k, v in (cfg.get("baselines") or {}).items()},
+        "peak_window": summ.get("peak_window"), "low_floor_max": low_max,
+        "manual": manual_runs(), "complexes": complexes, "rows": rows,
+    }
