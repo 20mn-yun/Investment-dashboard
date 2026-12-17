@@ -19,52 +19,45 @@ from kis_api import (
 KOSPI_BENCHMARK_CODE = "0001"
 KOSDAQ_INDEX_CODE = "1001"
 US_BENCHMARK_TICKER = "^GSPC"
+US_NASDAQ_TICKER = "^IXIC"
 
 PERIODS = {"1w": 5, "1m": 21, "3m": 63, "6m": 126, "1y": 252}
 
 US_SECTORS = {
     "SOXX": "반도체",
-    "XLF": "금융",
-    "IAI": "증권/자산운용",
-    "KIE": "보험",
-    "IHE": "제약",
-    "IHI": "의료기기",
-    "XLY": "임의소비재",
-    "XRT": "소매유통",
-    "CARZ": "자동차",
-    "PBJ": "식음료",
+    "LIT": "2차전지·리튬",
+    "IDRV": "전기차·자율주행",
+    "GRID": "전력망",
+    "ITA": "항공방산",
+    "NLR": "원자력",
+    "UFO": "우주",
+    "BOTZ": "로봇·AI",
     "XLI": "산업재",
-    "IYT": "운송",
-    "XLB": "소재",
     "SLX": "철강",
-    "XME": "광물",
-    "WOOD": "목재",
-    "XLU": "유틸리티",
+    "IYM": "소재·화학",
+    "IYT": "운송",
+    "IAT": "지역은행",
+    "IAI": "증권",
+    "IAK": "보험",
+    "IYR": "부동산·리츠",
+    "IBB": "바이오",
+    "IYH": "헬스케어",
+    "IHI": "의료기기",
+    "IYK": "필수소비재",
+    "IYC": "경기소비재",
+    "ESPO": "게임",
+    "XLC": "커뮤니케이션",
+    "IGV": "소프트웨어",
+    "FDN": "인터넷",
+    "IYZ": "통신",
+    "IDU": "유틸리티",
+    "IYW": "기술",
+    "IYE": "에너지",
+    "IYF": "금융",
     "ITB": "주택건설",
-    "XLC": "통신서비스",
-}
-
-SECTOR_MAPPING = {
-    "음식료·담배": "PBJ",
-    "섬유·의류": "XLY",
-    "종이·목재": "WOOD",
-    "화학": "XLB",
-    "제약": "IHE",
-    "비금속": "XME",
-    "금속": "SLX",
-    "기계·장비": "XLI",
-    "전기·전자": "SOXX",
-    "의료·정밀기기": "IHI",
-    "운송장비·부품": "CARZ",
-    "유통": "XRT",
-    "전기·가스": "XLU",
-    "건설": "ITB",
-    "운송·창고": "IYT",
-    "통신": "XLC",
-    "금융": "XLF",
-    "증권": "IAI",
-    "보험": "KIE",
-    "일반서비스": "XLC",
+    "XRT": "소매",
+    "ICLN": "클린에너지",
+    "XME": "금속광업",
 }
 
 CACHE_PATH = Path("cache/sector_leaders.json")
@@ -93,11 +86,11 @@ US_THEMES = {
     "LIT": "리튬·배터리",
     "XBI": "바이오테크",
     "FDN": "인터넷",
-    "HERO": "게임·e스포츠",
+    "ESPO": "게임·e스포츠",
     "DRIV": "자율주행·전기차",
     "SOXX": "반도체",
     "ITA": "방산",
-    "ARKX": "우주항공",
+    "UFO": "우주항공",
     "BOTZ": "로봇·AI",
 }
 
@@ -113,11 +106,11 @@ THEME_MAPPING = {
     "2차전지 TOP10": "LIT",
     "바이오 TOP10": "XBI",
     "인터넷 TOP10": "FDN",
-    "게임 TOP10": "HERO",
+    "게임 TOP10": "ESPO",
     "전기차 Top15": "DRIV",
     "반도체 Top15": "SOXX",
     "KODEX 방산TOP10": "ITA",
-    "PLUS 우주항공&UAM": "ARKX",
+    "PLUS 우주항공&UAM": "UFO",
     "TIGER 휴머노이드로봇": "BOTZ",
 }
 
@@ -160,21 +153,38 @@ WICS_TO_US_ETF = {
     "G5510": {"name": "유틸리티", "us_etf": "XLU"},
 }
 
-WICS_US_ETFS = sorted({
-    v["us_etf"] for v in WICS_TO_US_ETF.values() if v["us_etf"]
-})
-
 ETF_SECTOR_TO_US_ETF = {
-    "E091160": "SOXX", "E475300": "SOXX", "E475310": "SOXX",
-    "E305720": "LIT", "E455860": "LIT",
-    "E091180": "CARZ", "E464600": "CARZ",
-    "E091170": "KBE", "E102970": "IAI", "E140700": "KIE",
-    "E117680": "SLX", "E140710": "IYT",
-    "E244580": "IHE", "E464610": "IHI",
-    "E266410": "XLP", "E266390": "XLY", "E117460": "XLE",
-    "WG5510": "XLU", "WG5010": "IYZ",
-    "E0105D0": "IGV", "E117700": "ITB", "E102960": "XLI",
-    "E476800": "XLRE", "E266360": "XLC",
+    "E091160": ("SOXX", False),
+    "E475300": ("SOXX", True),
+    "E475310": ("SOXX", True),
+    "E305720": ("LIT", False),
+    "E455860": ("LIT", True),
+    "E091180": ("IDRV", False),
+    "E464600": ("IDRV", True),
+    "E487240": ("GRID", False),
+    "E0080G0": ("ITA", False),
+    "E0098F0": ("NLR", False),
+    "E0207G0": ("UFO", False),
+    "E0148J0": ("BOTZ", False),
+    "E102960": ("XLI", False),
+    "E117680": ("SLX", False),
+    "E117460": ("IYM", False),
+    "E140710": ("IYT", False),
+    "E091170": ("IAT", False),
+    "E102970": ("IAI", False),
+    "E140700": ("IAK", False),
+    "E476800": ("IYR", False),
+    "E244580": ("IBB", False),
+    "E266420": ("IYH", False),
+    "E464610": ("IHI", False),
+    "E266410": ("IYK", False),
+    "E266390": ("IYC", False),
+    "E300950": ("ESPO", False),
+    "E266360": ("XLC", False),
+    "E0105D0": ("IGV", False),
+    "E365000": ("FDN", False),
+    "WG5010": ("IYZ", False),
+    "WG5510": ("IDU", False),
 }
 ETF_SECTORS_PATH = Path("cache/etf_sectors.json")
 ETF_SECTOR_MODES = ("cap", "etf", "capped")
@@ -318,7 +328,7 @@ def fetch_us_sector_series():
     tickers = list(US_SECTORS.keys())
     print(f"  US sectors: downloading {len(tickers)} ETFs...")
     try:
-        df = yf.download(tickers, period="1y", progress=False, auto_adjust=True)
+        df = yf.download(tickers, period="2y", progress=False, auto_adjust=True)
         if isinstance(df.columns, pd.MultiIndex):
             closes = df["Close"]
         else:
@@ -339,19 +349,27 @@ def fetch_us_sector_series():
     return result
 
 
-def fetch_us_benchmark_series():
-    print("  US benchmark (S&P 500)...")
+def _fetch_us_index_close(ticker, label):
+    print(f"  US {label}...")
     try:
-        df = yf.download(US_BENCHMARK_TICKER, period="1y", progress=False, auto_adjust=True)
+        df = yf.download(ticker, period="2y", progress=False, auto_adjust=True)
         if isinstance(df.columns, pd.MultiIndex):
-            s = df["Close"][US_BENCHMARK_TICKER].dropna()
+            s = df["Close"][ticker].dropna()
         else:
             s = df["Close"].dropna()
-        print(f"    ^GSPC: {len(s)} days")
+        print(f"    {ticker}: {len(s)} days")
         return s
     except Exception as e:
-        print(f"    ^GSPC: ERROR {e}")
+        print(f"    {ticker}: ERROR {e}")
         return pd.Series(dtype=float)
+
+
+def fetch_us_benchmark_series():
+    return _fetch_us_index_close(US_BENCHMARK_TICKER, "benchmark (S&P 500)")
+
+
+def fetch_us_nasdaq_series():
+    return _fetch_us_index_close(US_NASDAQ_TICKER, "NASDAQ Composite")
 
 
 def _fetch_kr_group_series(code_dict, label):
@@ -384,7 +402,7 @@ def _fetch_us_etfs(ticker_dict, label):
     tickers = list(ticker_dict.keys())
     print(f"  {label}: downloading {len(tickers)} ETFs...")
     try:
-        df = yf.download(tickers, period="1y", progress=False, auto_adjust=True)
+        df = yf.download(tickers, period="2y", progress=False, auto_adjust=True)
         if isinstance(df.columns, pd.MultiIndex):
             closes = df["Close"]
         else:
@@ -564,104 +582,6 @@ def _add_zscores(rows):
         r["vc_z"] = vc_zs[i]
 
 
-WICS_US_CACHE_PATH = Path("cache/wics_us_etfs.json")
-
-
-def compute_wics_us_etfs():
-    tickers = WICS_US_ETFS
-    print(f"[WICS-US] Downloading {len(tickers)} ETFs (2y close)...")
-    try:
-        df_close = yf.download(tickers, period="2y", progress=False, auto_adjust=True)
-    except Exception as e:
-        print(f"  Download failed: {e}")
-        return {}
-
-    print(f"[WICS-US] Downloading {len(tickers)} ETFs (3y volume)...")
-    try:
-        df_vol = yf.download(tickers, period="3y", progress=False, auto_adjust=True)
-    except Exception as e:
-        print(f"  Volume download failed: {e}")
-        df_vol = None
-
-    print("[WICS-US] Fetching US benchmark (^GSPC)...")
-    try:
-        bench_df = yf.download("^GSPC", period="2y", progress=False, auto_adjust=True)
-        if isinstance(bench_df.columns, pd.MultiIndex):
-            bench_series = bench_df["Close"]["^GSPC"].dropna()
-        else:
-            bench_series = bench_df["Close"].dropna()
-    except Exception as e:
-        print(f"  Benchmark failed: {e}")
-        bench_series = pd.Series(dtype=float)
-
-    result = {"last_updated": datetime.now().isoformat(timespec="seconds"), "etfs": {}}
-    if len(bench_series) > 0:
-        bench_sorted = bench_series.sort_index()
-        result["benchmark_series"] = {
-            "dates": [d.strftime("%Y-%m-%d") for d in bench_sorted.index],
-            "closes": [_safe_float(v) for v in bench_sorted.values],
-        }
-
-    for ticker in tickers:
-        try:
-            if isinstance(df_close.columns, pd.MultiIndex):
-                close_s = df_close["Close"][ticker].dropna()
-            else:
-                close_s = df_close["Close"].dropna()
-        except Exception:
-            continue
-
-        vol_s = pd.Series(dtype=float)
-        if df_vol is not None:
-            try:
-                if isinstance(df_vol.columns, pd.MultiIndex):
-                    c = df_vol["Close"][ticker].dropna()
-                    v = df_vol["Volume"][ticker].dropna()
-                else:
-                    c = df_vol["Close"].dropna()
-                    v = df_vol["Volume"].dropna()
-                common = c.index.intersection(v.index)
-                vol_s = (c[common] * v[common]).dropna()
-            except Exception:
-                pass
-
-        etf_data = {"ticker": ticker}
-        for period_name, period_days in PERIODS.items():
-            s_ret = None
-            b_ret = None
-            rs = None
-            if len(close_s) >= period_days + 1:
-                s_ret = round((close_s.iloc[-1] / close_s.iloc[-(period_days + 1)] - 1) * 100, 2)
-            if len(bench_series) >= period_days + 1:
-                b_ret = round((bench_series.iloc[-1] / bench_series.iloc[-(period_days + 1)] - 1) * 100, 2)
-            if s_ret is not None and b_ret is not None:
-                rs = round(s_ret - b_ret, 2)
-
-            vc = compute_volume_change(vol_s, period_days) if len(vol_s) >= 2 * period_days else None
-
-            etf_data[period_name] = {
-                "sector_return": s_ret,
-                "benchmark_return": b_ret,
-                "rs": rs,
-                "volume_change": vc,
-            }
-
-        close_sorted = close_s.sort_index()
-        etf_data["series"] = {
-            "dates": [d.strftime("%Y-%m-%d") for d in close_sorted.index],
-            "closes": [_safe_float(v) for v in close_sorted.values],
-        }
-
-        result["etfs"][ticker] = etf_data
-        print(f"  {ticker}: {len(close_s)} close days, {len(vol_s)} vol days")
-
-    WICS_US_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(WICS_US_CACHE_PATH, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
-    print(f"  Saved to {WICS_US_CACHE_PATH}")
-    return result
-
-
 def _fetch_us_dollar_volume(ticker_dict, label):
     tickers = list(ticker_dict.keys())
     print(f"  {label} volume: downloading {len(tickers)} ETFs (3y)...")
@@ -714,13 +634,6 @@ def compute_volume_change(volume_series, period_days):
     if prev_avg == 0:
         return None
     return round((recent.mean() / prev_avg - 1) * 100, 2)
-
-
-def _reverse_mapping():
-    rev = {}
-    for kr_name, us_ticker in SECTOR_MAPPING.items():
-        rev.setdefault(us_ticker, []).append(kr_name)
-    return rev
 
 
 def _safe_float(v):
@@ -817,8 +730,9 @@ def _build_wics_kr_result(wics_data):
         rows = kr_wics.get(period_name, [])
         for row in rows:
             code = row.get("code", "")
-            mapping = WICS_TO_US_ETF.get(code, {})
-            row["mapped_us"] = mapping.get("us_etf")
+            etf = WICS_TO_US_ETF.get(code, {}).get("us_etf")
+            row["mapped_us"] = etf if etf in US_SECTORS else None
+            row["mapped_us_approx"] = False
     return kr_wics
 
 
@@ -839,29 +753,22 @@ def _load_etf_sectors():
     return data
 
 
-def _us_tickers_available():
-    """미국 섹터 캐시(레거시 섹터 series, WICS 미국 ETF 캐시)에 실제로 있는 티커 집합."""
-    out = set()
-    if CACHE_PATH.exists():
-        try:
-            with open(CACHE_PATH, "r", encoding="utf-8") as f:
-                ser = json.load(f).get("us", {}).get("series", {})
-            out |= {k for k in ser if not k.startswith("_")}
-        except (OSError, json.JSONDecodeError):
-            pass
-    if WICS_US_CACHE_PATH.exists():
-        try:
-            with open(WICS_US_CACHE_PATH, "r", encoding="utf-8") as f:
-                out |= set(json.load(f).get("etfs", {}))
-        except (OSError, json.JSONDecodeError):
-            pass
-    return out
-
-
-def _etf_sector_us_map():
-    """새 섹터 코드 → 미국 ETF 짝. 미국 섹터 캐시에 없는 티커는 짝 없음(None)."""
-    have = _us_tickers_available()
-    return {code: (etf if etf in have else None) for code, etf in ETF_SECTOR_TO_US_ETF.items()}
+def _kr_us_pairs(etf_data=None):
+    """한국 섹터 코드 → (미국 티커, 근사 여부, 한국 이름). 새 섹터 캐시가 있으면 새 짝 표, 없으면 WICS 짝 표. 미국 목록에 없는 티커는 짝 없음."""
+    if etf_data is None:
+        etf_data = _load_etf_sectors()
+    if etf_data:
+        names = _etf_sector_names(etf_data)
+        return {
+            code: (etf, approx, names[code])
+            for code, (etf, approx) in ETF_SECTOR_TO_US_ETF.items()
+            if etf in US_SECTORS and code in names
+        }
+    return {
+        code: (m["us_etf"], False, m["name"])
+        for code, m in WICS_TO_US_ETF.items()
+        if m.get("us_etf") in US_SECTORS
+    }
 
 
 def _etf_sector_names(etf_data):
@@ -873,23 +780,26 @@ def _etf_sector_names(etf_data):
     return names
 
 
-def _with_mapped_us(kr_wics, us_map):
-    """기간별 행 복사본에 mapped_us 를 붙인다."""
+def _with_mapped_us(kr_wics, pairs):
+    """기간별 행 복사본에 mapped_us·mapped_us_approx 를 붙인다."""
     out = {}
     for period_name, rows in kr_wics.items():
-        out[period_name] = [dict(r, mapped_us=us_map.get(r.get("code"))) for r in rows]
+        out[period_name] = []
+        for r in rows:
+            pr = pairs.get(r.get("code"))
+            out[period_name].append(dict(r, mapped_us=pr[0] if pr else None, mapped_us_approx=bool(pr and pr[1])))
     return out
 
 
 def _build_etf_kr_result(etf_data):
     """새 섹터 캐시로 kr 결과(wics_sectors 자리의 기본 기준 행 + 기준별 행·series·구성 종목)를 만든다."""
-    us_map = _etf_sector_us_map()
+    pairs = _kr_us_pairs(etf_data)
     modes = {}
     for mode in ETF_SECTOR_MODES:
         m = etf_data["modes"][mode]
-        modes[mode] = dict(_with_mapped_us(m["kr_wics"], us_map), series=m["series"])
+        modes[mode] = dict(_with_mapped_us(m["kr_wics"], pairs), series=m["series"])
     return {
-        "wics_sectors": _with_mapped_us(etf_data["kr_wics"], us_map),
+        "wics_sectors": _with_mapped_us(etf_data["kr_wics"], pairs),
         "sector_modes": modes,
         "sector_default_mode": etf_data.get("default_mode", "etf"),
         "sector_members": etf_data.get("members", {}),
@@ -909,21 +819,123 @@ def _kr_sector_result():
     return {}
 
 
-def _us_to_kr_pairs():
-    """미국 ETF → [(한국 섹터 코드, 이름)]. 새 섹터 캐시가 있으면 새 짝 표, 없으면 옛 WICS 짝 표."""
-    etf_data = _load_etf_sectors()
-    pairs = {}
-    if etf_data:
-        names = _etf_sector_names(etf_data)
-        for code, etf in _etf_sector_us_map().items():
-            if etf and code in names:
-                pairs.setdefault(etf, []).append((code, names[code]))
-        return pairs
-    for code, mapping in WICS_TO_US_ETF.items():
-        etf = mapping.get("us_etf")
-        if etf:
-            pairs.setdefault(etf, []).append((code, mapping["name"]))
-    return pairs
+def _us_to_kr_pairs(pairs=None):
+    """미국 티커 → 한국 짝 목록 [{code, name, approx}]. 근사가 아닌 짝이 앞."""
+    if pairs is None:
+        pairs = _kr_us_pairs()
+    out = {}
+    for code, (etf, approx, name) in pairs.items():
+        out.setdefault(etf, []).append({"code": code, "name": name, "approx": approx})
+    for lst in out.values():
+        lst.sort(key=lambda x: x["approx"])
+    return out
+
+
+def _attach_us_pairs(us, pairs=None):
+    """미국 섹터 기간별 행의 한국 짝(mapped_kr)을 지금 짝 표로 다시 채운다."""
+    rev = _us_to_kr_pairs(pairs)
+    for period_name in PERIODS:
+        for row in us.get(period_name) or []:
+            row["mapped_kr"] = rev.get(row.get("ticker"), [])
+    us.pop("wics_sectors", None)
+
+
+def _attach_kr_pairs(kr):
+    """한국 섹터 기간별 행(기본·기준별)의 mapped_us·mapped_us_approx 와 한국 테마·사이즈 행의 mapped_us 를 지금 짝 표로 다시 붙인다(주가 다시 받지 않음)."""
+    pairs = _kr_us_pairs()
+    groups = [kr.get("wics_sectors") or {}] + list((kr.get("sector_modes") or {}).values())
+    for g in groups:
+        for period_name in PERIODS:
+            if isinstance(g.get(period_name), list):
+                g[period_name] = _with_mapped_us({period_name: g[period_name]}, pairs)[period_name]
+    for group_key, mapping in (("themes", THEME_MAPPING), ("sizes", SIZE_MAPPING)):
+        grp = kr.get(group_key) or {}
+        for period_name in PERIODS:
+            for row in grp.get(period_name) or []:
+                row["mapped_us"] = mapping.get(row.get("sector"))
+
+
+def _prev_us_series(prev_us):
+    ser = (prev_us or {}).get("series") or {}
+    dates = (ser.get("_benchmark") or {}).get("dates") or []
+    out = {}
+    for ticker, sd in ser.items():
+        if ticker.startswith("_"):
+            continue
+        vals = sd.get("values") or []
+        if dates and len(vals) == len(dates):
+            s = _pd_series(dates, vals)
+            if len(s) > 0:
+                out[ticker] = s
+    return out
+
+
+def build_us_sectors(us_sectors, us_bench, us_vol, prev_us=None, us_nasdaq=None):
+    """미국 섹터 목록 하나로 기간별 행과 series 를 만든다. 받지 못한 티커는 이전 캐시 값을 쓰고, 전부 실패하면 None."""
+    if not us_sectors or us_bench is None or len(us_bench) == 0:
+        print("  [US] 미국 섹터 또는 벤치마크를 받지 못함, 이전 캐시 유지")
+        return None
+    missing = [t for t in US_SECTORS if t not in us_sectors]
+    prev_series = _prev_us_series(prev_us)
+    prev_rows = {p: {r.get("ticker"): r for r in ((prev_us or {}).get(p) or [])} for p in PERIODS}
+    kept = [t for t in missing if t in prev_series]
+    if missing:
+        print(f"  [US] 받지 못한 티커 {missing}, 이전 캐시 값 유지 {kept}, 빠짐 {[t for t in missing if t not in kept]}")
+    rev = _us_to_kr_pairs()
+    result = {}
+    for period_name, period_days in PERIODS.items():
+        rows = []
+        for ticker in US_SECTORS:
+            if ticker in us_sectors:
+                rs, s_ret, b_ret = compute_rs(us_sectors[ticker], us_bench, period_days)
+                vc = compute_volume_change(us_vol.get(ticker, pd.Series(dtype=float)), period_days)
+                stale = False
+            elif ticker in kept and ticker in prev_rows[period_name]:
+                old = prev_rows[period_name][ticker]
+                rs, s_ret, b_ret, vc = old.get("rs"), old.get("sector_return"), old.get("benchmark_return"), old.get("volume_change")
+                stale = True
+            else:
+                continue
+            row = {
+                "ticker": ticker,
+                "name": US_SECTORS[ticker],
+                "rs": rs,
+                "sector_return": s_ret,
+                "benchmark_return": b_ret,
+                "mapped_kr": rev.get(ticker, []),
+                "volume_change": vc,
+            }
+            if stale:
+                row["stale"] = True
+            rows.append(row)
+        _add_zscores(rows)
+        rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
+        result[period_name] = rows
+    src = dict(us_sectors)
+    for t in kept:
+        src[t] = prev_series[t]
+    result["series"] = _build_series({t: src[t] for t in US_SECTORS if t in src}, us_bench)
+    nasdaq = _nasdaq_entry(us_nasdaq, result["series"]["_benchmark"]["dates"], prev_us)
+    if nasdaq:
+        result["series"]["_nasdaq"] = nasdaq
+    return result
+
+
+def _nasdaq_entry(us_nasdaq, dates, prev_us=None):
+    s = us_nasdaq if us_nasdaq is not None and len(us_nasdaq) > 0 else None
+    if s is None:
+        prev = ((prev_us or {}).get("series") or {}).get("_nasdaq") or {}
+        prev_dates, prev_vals = prev.get("dates") or [], prev.get("values") or []
+        if prev_dates and len(prev_dates) == len(prev_vals):
+            s = _pd_series(prev_dates, prev_vals)
+        if s is None or len(s) == 0:
+            print("  [US] 나스닥(^IXIC)을 받지 못했고 이전 캐시 값도 없음, 나스닥 없이 진행")
+            return None
+        print(f"  [US] 나스닥(^IXIC)을 받지 못해 이전 캐시 값 사용 ({len(s)}일)")
+    s = pd.Series(s.values, index=pd.DatetimeIndex([d.strftime("%Y-%m-%d") for d in s.index]))
+    s = s[~s.index.duplicated(keep="last")]
+    aligned = s.reindex(pd.DatetimeIndex(dates))
+    return {"dates": list(dates), "values": [_safe_float(v) for v in aligned.values]}
 
 
 def _kr_index_series(kr):
@@ -972,40 +984,10 @@ def refresh_kr_etf_sectors():
     idx = _kr_index_series(kr)
     if idx:
         kr["index_series"] = idx
-    data.setdefault("us", {})["wics_sectors"] = _build_wics_us_result()
+    _attach_us_pairs(data.setdefault("us", {}))
     save_cache(data)
     print(f"[ETF섹터] 주도섹터 캐시 한국 섹터 갱신: {kr.get('sector_source')}")
     return True
-
-
-def _build_wics_us_result():
-    if not WICS_US_CACHE_PATH.exists():
-        return {}
-    with open(WICS_US_CACHE_PATH, "r", encoding="utf-8") as f:
-        raw = json.load(f)
-    etfs = raw.get("etfs", {})
-
-    us_to_wics = _us_to_kr_pairs()
-
-    result = {}
-    for period_name in PERIODS:
-        rows = []
-        for ticker, etf_data in etfs.items():
-            pd_data = etf_data.get(period_name, {})
-            mapped = us_to_wics.get(ticker, [])
-            rows.append({
-                "etf": ticker,
-                "mapped_kr_wics": [c for c, _ in mapped],
-                "mapped_kr_names": [n for _, n in mapped],
-                "sector_return": pd_data.get("sector_return"),
-                "benchmark_return": pd_data.get("benchmark_return"),
-                "rs": pd_data.get("rs"),
-                "volume_change": pd_data.get("volume_change"),
-            })
-        _add_zscores(rows)
-        rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
-        result[period_name] = rows
-    return result
 
 
 _sector_custom_cache = {}
@@ -1115,11 +1097,6 @@ def get_custom_bounds():
             wraw = json.load(f)
         _scan(wraw.get("series", {}).get("_benchmark", {}).get("dates", []))
 
-    if WICS_US_CACHE_PATH.exists():
-        with open(WICS_US_CACHE_PATH, "r", encoding="utf-8") as f:
-            wus = json.load(f)
-        _scan(wus.get("benchmark_series", {}).get("dates", []))
-
     if not starts or not ends:
         return {"oldest": None, "newest": None}
     return {"oldest": max(starts), "newest": min(ends)}
@@ -1147,9 +1124,8 @@ def compute_sector_leaders_custom(start_date, end_date, mode="etf"):
     wics_kr_bench = pd.Series(dtype=float)
     wics_kr_base = {}
     etf_data = _load_etf_sectors()
-    kr_us_map = {code: mp.get("us_etf") for code, mp in WICS_TO_US_ETF.items()}
+    kr_pairs = _kr_us_pairs(etf_data)
     if etf_data:
-        kr_us_map = _etf_sector_us_map()
         mser = etf_data["modes"][mode]["series"]
         mbench = mser.get("_benchmark", {})
         mdates = mbench.get("dates", [])
@@ -1228,7 +1204,8 @@ def compute_sector_leaders_custom(start_date, end_date, mode="etf"):
             "benchmark_return": bench_ret,
             "rs": rs,
             "volume_change": kr_wics_vc.get(code),
-            "mapped_us": kr_us_map.get(code),
+            "mapped_us": kr_pairs[code][0] if code in kr_pairs else None,
+            "mapped_us_approx": bool(code in kr_pairs and kr_pairs[code][1]),
         })
     _add_zscores(kr_wics_rows)
     kr_wics_rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
@@ -1299,8 +1276,11 @@ def compute_sector_leaders_custom(start_date, end_date, mode="etf"):
         rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
         return rows
 
-    rev_map = _reverse_mapping()
-    us_legacy = _us_rs_rows(sl.get("us", {}).get("series", {}), US_SECTORS, rev_map, "ticker")
+    us_ser_all = sl.get("us", {}).get("series", {})
+    us_sector_rows = _us_rs_rows(
+        {k: v for k, v in us_ser_all.items() if k.startswith("_") or k in US_SECTORS},
+        US_SECTORS, _us_to_kr_pairs(kr_pairs), "ticker",
+    )
 
     us_theme_rev = {}
     for kr_name, us_t in THEME_MAPPING.items():
@@ -1320,38 +1300,6 @@ def compute_sector_leaders_custom(start_date, end_date, mode="etf"):
         us_size_rev, "ticker",
     )
 
-    us_wics_rows = []
-    if WICS_US_CACHE_PATH.exists():
-        with open(WICS_US_CACHE_PATH, "r", encoding="utf-8") as f:
-            wus = json.load(f)
-        wus_bench = wus.get("benchmark_series", {})
-        wus_bench_s = _pd_series(wus_bench.get("dates", []), wus_bench.get("closes", []))
-        bench_ret, a0, a1 = _ret_abs_window(wus_bench_s, dt_s, dt_e)
-        _track(a0, a1)
-        us_to_wics = _us_to_kr_pairs()
-        for ticker, etf_entry in wus.get("etfs", {}).items():
-            ser = etf_entry.get("series", {})
-            s = _pd_series(ser.get("dates", []), ser.get("closes", []))
-            sec_ret, _, _ = _ret_abs_window(s, dt_s, dt_e)
-            rs = None
-            if sec_ret is not None and bench_ret is not None:
-                rs = round(sec_ret - bench_ret, 2)
-            mapped = us_to_wics.get(ticker, [])
-            us_wics_rows.append({
-                "etf": ticker,
-                "mapped_kr_wics": [c for c, _ in mapped],
-                "mapped_kr_names": [n for _, n in mapped],
-                "sector_return": sec_ret,
-                "benchmark_return": bench_ret,
-                "rs": rs,
-                "volume_change": None,
-            })
-        rs_zs = winsorized_zscores([r["rs"] for r in us_wics_rows])
-        for i, r in enumerate(us_wics_rows):
-            r["rs_z"] = rs_zs[i]
-            r["vc_z"] = None
-        us_wics_rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
-
     result = {
         "start_date": start_date,
         "end_date": end_date,
@@ -1364,8 +1312,7 @@ def compute_sector_leaders_custom(start_date, end_date, mode="etf"):
             "sizes": kr_size_rows,
         },
         "us": {
-            "sectors": us_legacy,
-            "wics_sectors": us_wics_rows,
+            "sectors": us_sector_rows,
             "themes": us_themes,
             "sizes": us_sizes,
         },
@@ -1375,7 +1322,7 @@ def compute_sector_leaders_custom(start_date, end_date, mode="etf"):
     return result
 
 
-def compute_all_scores():
+def compute_all_scores(existing=None):
     print("[1/7] Fetching KR benchmark + themes + sizes...")
     kr_bench = fetch_kr_benchmark_series()
     kr_themes = _fetch_kr_group_series(KR_THEMES, "KR theme")
@@ -1388,6 +1335,7 @@ def compute_all_scores():
     print("[3/7] Fetching US sector data...")
     us_sectors = fetch_us_sector_series()
     us_bench = fetch_us_benchmark_series()
+    us_nasdaq = fetch_us_nasdaq_series()
 
     print("[4/7] Fetching US themes + sizes...")
     us_themes = _fetch_us_etfs(US_THEMES, "US themes")
@@ -1398,8 +1346,6 @@ def compute_all_scores():
     us_theme_vol = _fetch_us_dollar_volume(US_THEMES, "US themes")
     us_size_vol = _fetch_us_dollar_volume(US_SIZES, "US sizes")
 
-    rev_map = _reverse_mapping()
-
     result = {
         "last_updated": datetime.now().isoformat(timespec="seconds"),
         "kr": {},
@@ -1407,27 +1353,11 @@ def compute_all_scores():
     }
 
     print("[6/7] Computing US RS scores...")
-    for period_name, period_days in PERIODS.items():
-        rows = []
-        for ticker, series in us_sectors.items():
-            rs, s_ret, b_ret = compute_rs(series, us_bench, period_days)
-            vc = compute_volume_change(
-                us_sector_vol.get(ticker, pd.Series(dtype=float)), period_days
-            )
-            rows.append({
-                "ticker": ticker,
-                "name": US_SECTORS.get(ticker, ""),
-                "rs": rs,
-                "sector_return": s_ret,
-                "benchmark_return": b_ret,
-                "mapped_kr": rev_map.get(ticker, []),
-                "volume_change": vc,
-            })
-        _add_zscores(rows)
-        rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
-        result["us"][period_name] = rows
-
-    result["us"]["series"] = _build_series(us_sectors, us_bench)
+    prev_us = (existing or {}).get("us", {})
+    us_part = build_us_sectors(us_sectors, us_bench, us_sector_vol, prev_us, us_nasdaq)
+    if us_part is None:
+        us_part = {k: v for k, v in prev_us.items() if k in PERIODS or k == "series"}
+    result["us"].update(us_part)
     result["kr"]["themes"] = _compute_kr_group(kr_themes, kr_bench, THEME_MAPPING, kr_theme_vol)
     result["kr"]["sizes"] = _compute_kr_group(kr_sizes, kr_bench, SIZE_MAPPING, kr_size_vol)
     result["us"]["themes"] = _compute_us_group(us_themes, us_bench, US_THEMES, THEME_MAPPING, us_theme_vol)
@@ -1439,10 +1369,7 @@ def compute_all_scores():
     if idx:
         result["kr"]["index_series"] = idx
 
-    print("  Computing WICS US ETF data...")
-    compute_wics_us_etfs()
-    result["us"]["wics_sectors"] = _build_wics_us_result()
-
+    _attach_us_pairs(result["us"])
     return result
 
 
@@ -1465,7 +1392,7 @@ def main(argv):
     t0 = time.time()
 
     if mode == "all":
-        data = compute_all_scores()
+        data = compute_all_scores(existing)
     elif mode == "kr":
         print("[KR only] Fetching KR benchmark + themes + sizes...")
         kr_bench = fetch_kr_benchmark_series()
@@ -1486,10 +1413,12 @@ def main(argv):
             "kr": kr_result,
             "us": existing.get("us", {}),
         }
+        _attach_us_pairs(data["us"])
     elif mode == "us":
         print("[US only] Fetching US sector data...")
         us_sectors = fetch_us_sector_series()
         us_bench = fetch_us_benchmark_series()
+        us_nasdaq = fetch_us_nasdaq_series()
         print("[US only] Fetching US themes + sizes...")
         us_themes = _fetch_us_etfs(US_THEMES, "US themes")
         us_sizes = _fetch_us_etfs(US_SIZES, "US sizes")
@@ -1497,37 +1426,18 @@ def main(argv):
         us_sector_vol = _fetch_us_dollar_volume(US_SECTORS, "US sectors")
         us_theme_vol = _fetch_us_dollar_volume(US_THEMES, "US themes")
         us_size_vol = _fetch_us_dollar_volume(US_SIZES, "US sizes")
-        rev_map = _reverse_mapping()
-        us_result = {}
-        for period_name, period_days in PERIODS.items():
-            rows = []
-            for ticker, series in us_sectors.items():
-                rs, s_ret, b_ret = compute_rs(series, us_bench, period_days)
-                vc = compute_volume_change(
-                    us_sector_vol.get(ticker, pd.Series(dtype=float)), period_days
-                )
-                rows.append({
-                    "ticker": ticker,
-                    "name": US_SECTORS.get(ticker, ""),
-                    "rs": rs,
-                    "sector_return": s_ret,
-                    "benchmark_return": b_ret,
-                    "mapped_kr": rev_map.get(ticker, []),
-                    "volume_change": vc,
-                })
-            _add_zscores(rows)
-            rows.sort(key=lambda x: (x["rs"] is None, -(x["rs"] or 0)))
-            us_result[period_name] = rows
-        us_result["series"] = _build_series(us_sectors, us_bench)
+        us_result = build_us_sectors(us_sectors, us_bench, us_sector_vol, existing.get("us", {}), us_nasdaq)
+        if us_result is None:
+            print("[US only] 미국 섹터 전체 실패, 캐시를 덮어쓰지 않음")
+            return
         us_result["themes"] = _compute_us_group(us_themes, us_bench, US_THEMES, THEME_MAPPING, us_theme_vol)
         us_result["sizes"] = _compute_us_group(us_sizes, us_bench, US_SIZES, SIZE_MAPPING, us_size_vol)
-        compute_wics_us_etfs()
-        us_result["wics_sectors"] = _build_wics_us_result()
         data = {
             "last_updated": datetime.now().isoformat(timespec="seconds"),
             "kr": existing.get("kr", {}),
             "us": us_result,
         }
+        _attach_kr_pairs(data["kr"])
     elif mode == "etf":
         refresh_kr_etf_sectors()
         return

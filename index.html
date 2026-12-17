@@ -446,6 +446,10 @@
             grid-template-columns: 1fr 1fr;
             gap: 20px;
         }
+        #tab-leaders .sector-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+        #sector-container-kr, #sector-container-us { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        @media (max-width: 768px) { #tab-leaders .sector-grid { grid-template-columns: minmax(0, 1fr); } }
+        @media (max-width: 1280px) { #tab-leaders .sector-grid .sector-table th, #tab-leaders .sector-grid .sector-table td { padding-left: 6px; padding-right: 6px; } }
         .sector-panel-title {
             font-size: var(--fs-base);
             font-weight: bold;
@@ -491,6 +495,7 @@
         .sync-ok { color: var(--green); font-size: var(--fs-sm); }
         .sync-warn { color: #9a6700; font-size: var(--fs-sm); }
         .sync-none { color: var(--text-dim); font-size: var(--fs-sm); }
+        .mapped-approx { font-size: var(--fs-xs); color: var(--text-dim); margin-left: 3px; cursor: help; }
         .mapped-info {
             font-size: var(--fs-xs);
             color: var(--text-muted);
@@ -3237,6 +3242,50 @@
     Chart.defaults.color = '#57606a';
     Chart.defaults.borderColor = '#e5e7eb';
 
+    const LEGEND_ICONS = new Map();
+    function legendLineIcon(color, width, dash, marker, markerColor, boxH) {
+        const key = [color, width, dash.join(','), marker, markerColor, boxH].join('|');
+        if (LEGEND_ICONS.has(key)) return LEGEND_ICONS.get(key);
+        const w = Math.round(boxH * Math.SQRT2), h = Math.round(boxH), dpr = Math.max(2, window.devicePixelRatio || 1);
+        const cv = document.createElement('canvas');
+        cv.width = w * dpr; cv.height = h * dpr;
+        const c = cv.getContext('2d');
+        c.scale(dpr, dpr);
+        c.strokeStyle = color; c.lineWidth = width; c.setLineDash(dash);
+        c.beginPath(); c.moveTo(0, h / 2); c.lineTo(w, h / 2); c.stroke();
+        c.setLineDash([]);
+        c.fillStyle = markerColor; c.strokeStyle = markerColor; c.lineWidth = 1;
+        Chart.helpers.drawPoint(c, { pointStyle: marker, radius: h * 0.3, borderWidth: 1, rotation: 0 }, w / 2, h / 2);
+        const img = new Image(w, h);
+        img.onload = () => Object.values(Chart.instances).forEach(ch => ch.draw());
+        img.src = cv.toDataURL();
+        LEGEND_ICONS.set(key, img);
+        return img;
+    }
+    const LEGEND_BASE_LABELS = Chart.defaults.plugins.legend.labels.generateLabels;
+    Chart.defaults.plugins.legend.labels.usePointStyle = true;
+    Chart.defaults.plugins.legend.labels.generateLabels = function (chart) {
+        const opts = chart.legend.options.labels;
+        const size = Chart.helpers.toFont(opts.font).size;
+        const boxH = Math.min(opts.boxHeight ?? size, size);
+        return LEGEND_BASE_LABELS.call(this, chart).map(item => {
+            const meta = chart.getDatasetMeta(item.datasetIndex);
+            const ds = chart.data.datasets[item.datasetIndex] || {};
+            if (meta.type === 'bar') return { ...item, pointStyle: 'rect' };
+            const drawn = meta.type === 'line' ? ds.showLine !== false && chart.options.showLine !== false : meta.type === 'scatter' && ds.showLine === true;
+            if (!drawn) return item;
+            const line = meta.controller.getStyle();
+            const pt = meta.controller.getStyle(0);
+            const dash = Array.isArray(line.borderDash) ? line.borderDash : [];
+            const width = line.borderWidth || 1;
+            const marker = pt.pointStyle;
+            if (pt.radius > 0 && typeof marker === 'string' && marker !== 'line' && typeof line.borderColor === 'string' && typeof pt.backgroundColor === 'string') {
+                return { ...item, pointStyle: legendLineIcon(line.borderColor, width, dash, marker, pt.backgroundColor, boxH) };
+            }
+            return { ...item, pointStyle: 'line', strokeStyle: line.borderColor, lineWidth: width, lineDash: dash, lineDashOffset: line.borderDashOffset || 0 };
+        });
+    };
+
     // 날짜 표시
     function updateDate() {
         const now = new Date();
@@ -4497,7 +4546,7 @@
             { label: '코스닥', data: rebase100(alignOnOrBefore(ix.dates, ix.kosdaq, dates)), borderColor: '#1a7f37', borderWidth: 1.2, tension: 0.1, pointRadius: 0 },
         ];
         if (usData && usData.values && usData.values.length) {
-            datasets.push({ label: usTicker, data: rebase100(alignOnOrBefore(usDates, usData.values, dates)), borderColor: '#8c959f', borderWidth: 1.5, tension: 0.1, pointRadius: 0, borderDash: [5, 3] });
+            datasets.push({ label: usSectorLabel(usTicker), data: rebase100(alignOnOrBefore(usDates, usData.values, dates)), borderColor: '#8c959f', borderWidth: 1.5, tension: 0.1, pointRadius: 0, borderDash: [5, 3] });
         }
         activeChartInstance = new Chart(canvas, {
             type: 'line',
@@ -4619,20 +4668,11 @@
         if (region === 'kr') {
             const usTicker = row.mapped_us;
             if (!usTicker) return null;
-            const usRows = leadersData.us[currentPeriod] || [];
-            const legacy = usRows.find(r => r.ticker === usTicker);
-            if (legacy) return legacy;
-            const etfRows = ((leadersData.us || {}).wics_sectors || {})[currentPeriod] || [];
-            const etfRow = etfRows.find(r => r.etf === usTicker);
-            return etfRow ? Object.assign({}, etfRow, { ticker: etfRow.etf }) : null;
+            return (leadersData.us[currentPeriod] || []).find(r => r.ticker === usTicker) || null;
         }
-        const wicsRows = krSectorSource()[currentPeriod] || [];
-        const wicsMatch = wicsRows.find(r => r.mapped_us === row.ticker);
-        if (wicsMatch) return wicsMatch;
-        const krNames = row.mapped_kr || [];
-        if (krNames.length === 0) return null;
-        const krRows = leadersData.kr[currentPeriod] || [];
-        return krRows.find(r => krNames.includes(r.sector)) || null;
+        const pair = usFirstPair(row);
+        if (!pair) return null;
+        return (krSectorSource()[currentPeriod] || []).find(r => r.code === pair.code) || null;
     }
 
     function syncMarker(myRs, theirRs) {
@@ -4662,22 +4702,22 @@
         document.querySelectorAll('.sector-table tr.chart-active').forEach(el => el.classList.remove('chart-active'));
     }
 
+    function usSectorLabel(ticker) {
+        const us = leadersData.us || {};
+        const rows = us[currentPeriod] || us['1m'] || [];
+        const row = rows.find(r => r.ticker === ticker);
+        return row && row.name ? `${ticker} ${row.name}` : ticker;
+    }
+
+    function usFirstPair(row) {
+        const pairs = row.mapped_kr || [];
+        return pairs.find(p => p && !p.approx) || pairs[0] || null;
+    }
+
     function toggleSectorChart(region, sectorKey, mappedKey, trElement) {
         const wasKey = activeChartRow ? activeChartRow.dataset.chartKey : null;
         closeSectorChart();
         if (wasKey === region + ':' + sectorKey) return;
-
-        const krSeries = krSectorSeries();
-        const usSeries = (leadersData.us || {}).series || {};
-        const mySeries = region === 'kr' ? krSeries : usSeries;
-        const otherSeries = region === 'kr' ? usSeries : krSeries;
-        const myData = mySeries[sectorKey];
-        const otherData = mappedKey ? otherSeries[mappedKey] : null;
-        if ((!myData || !myData.values) && (!otherData || !otherData.values)) return;
-
-        const myDates = myData
-            ? ((myData.dates && myData.dates.length > 0) ? myData.dates : ((mySeries._benchmark || {}).dates || []))
-            : [];
 
         const chartTr = document.createElement('tr');
         chartTr.className = 'chart-row';
@@ -4688,12 +4728,12 @@
         container.className = 'chart-container';
         const canvas = document.createElement('canvas');
         container.appendChild(canvas);
-        if (region === 'kr') {
-            const note = document.createElement('div');
-            note.style.cssText = 'font-size:var(--fs-xs);color:var(--text-muted);margin:2px 0 4px;';
-            note.textContent = '기간 첫날을 100으로 맞춘 지수. 섹터, 코스피, 코스닥, 짝지은 미국 ETF 비교.';
-            chartTd.appendChild(note);
-        }
+        const note = document.createElement('div');
+        note.style.cssText = 'font-size:var(--fs-xs);color:var(--text-muted);margin:2px 0 4px;';
+        note.textContent = region === 'kr'
+            ? '기간 첫날을 100으로 맞춘 지수. 섹터, 코스피, 코스닥, 짝지은 미국 ETF 비교.'
+            : '기간 첫날을 100으로 맞춘 지수. 미국 ETF, S&P500, 나스닥, 짝지은 한국 섹터 비교.';
+        chartTd.appendChild(note);
         chartTd.appendChild(container);
         chartTr.appendChild(chartTd);
         trElement.after(chartTr);
@@ -4704,43 +4744,44 @@
             renderKrSectorChart(canvas, trElement.dataset.name || sectorKey, sectorKey, mappedKey);
             return;
         }
+        renderUsSectorChart(canvas, sectorKey, mappedKey, trElement.dataset.mappedName || mappedKey);
+    }
 
-        const myLabel = region === 'kr' ? (trElement.dataset.name || sectorKey) : (US_SECTORS_KR[sectorKey] || sectorKey);
-        const otherLabel = otherData
-            ? (region === 'kr' ? (US_SECTORS_KR[mappedKey] || mappedKey) : mappedKey)
-            : null;
-
-        let myVals = myData ? myData.values : [];
-        let myDatesEff = myDates;
-
-        let otherDates = otherData
-            ? ((otherData.dates && otherData.dates.length > 0)
-                ? otherData.dates
-                : ((otherSeries._benchmark || {}).dates || []))
-            : [];
-        let otherVals = otherData ? otherData.values : [];
-
-        if (sectorCustomMode && sectorCustomStart && sectorCustomEnd) {
-            const ms = sliceSeriesByDate(myVals, myDatesEff, sectorCustomStart, sectorCustomEnd);
-            myVals = ms.values; myDatesEff = ms.dates;
-            const os = sliceSeriesByDate(otherVals, otherDates, sectorCustomStart, sectorCustomEnd);
-            otherVals = os.values; otherDates = os.dates;
+    function renderUsSectorChart(canvas, ticker, krCode, krName) {
+        if (activeChartInstance) { activeChartInstance.destroy(); activeChartInstance = null; }
+        const us = (leadersData.us || {}).series || {};
+        const allDates = (us._benchmark || {}).dates || [];
+        const dates = krChartDates(allDates);
+        const datasets = [
+            { label: usSectorLabel(ticker), data: rebase100(alignOnOrBefore(allDates, (us[ticker] || {}).values, dates)), borderColor: '#cf222e', borderWidth: 3, tension: 0.1, pointRadius: 0 },
+            { label: 'S&P500', data: rebase100(alignOnOrBefore(allDates, (us._benchmark || {}).values, dates)), borderColor: '#1f3a93', borderWidth: 1.2, tension: 0.1, pointRadius: 0 },
+        ];
+        const nq = us._nasdaq;
+        if (nq && nq.values && nq.values.length) {
+            datasets.push({ label: '나스닥', data: rebase100(alignOnOrBefore(nq.dates || allDates, nq.values, dates)), borderColor: '#1a7f37', borderWidth: 1.2, tension: 0.1, pointRadius: 0 });
         }
-
-        const chartDates = myDatesEff.length > 0 ? myDatesEff : otherDates;
-        if (myVals.length > 0 && otherVals.length > 0) {
-            renderSeriesChart(canvas,
-                region === 'kr' ? myLabel : otherLabel,
-                region === 'kr' ? myVals : otherVals,
-                region === 'us' ? myLabel : otherLabel,
-                region === 'us' ? myVals : otherVals,
-                chartDates);
-        } else if (myVals.length > 0) {
-            renderSeriesChart(canvas, myLabel, myVals, '', myVals, myDatesEff);
-        } else if (otherVals.length > 0) {
-            const label = region === 'kr' ? (US_SECTORS_KR[mappedKey] || mappedKey) : (trElement.dataset.name || mappedKey);
-            renderSeriesChart(canvas, label, otherVals, '', otherVals, otherDates);
+        const ks = krSectorSeries();
+        const kd = krCode ? ks[krCode] : null;
+        if (kd && kd.values && kd.values.length) {
+            const kIdx = kd.values.map(v => (v === null || v === undefined || isNaN(v)) ? null : 100 * (1 + v / 100));
+            datasets.push({ label: `KR ${krName || krCode}`, data: rebase100(alignOnOrBefore((ks._benchmark || {}).dates, kIdx, dates)), borderColor: '#8c959f', borderWidth: 1.5, tension: 0.1, pointRadius: 0, borderDash: [5, 3] });
         }
+        activeChartInstance = new Chart(canvas, {
+            type: 'line',
+            data: { labels: dates, datasets },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { labels: { color: '#1f2937', font: fzf(11, canvas) } },
+                    tooltip: { mode: 'index', intersect: false, callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y == null ? '—' : c.parsed.y.toFixed(1)}` } }
+                },
+                scales: {
+                    x: { ticks: { color: '#6b7280', maxTicksLimit: 6, font: fzf(10, canvas) }, grid: { color: 'rgba(48,54,61,0.5)' } },
+                    y: { ticks: { color: '#6b7280', font: fzf(10, canvas) }, grid: { color: 'rgba(48,54,61,0.5)' } }
+                }
+            }
+        });
     }
 
     function appendKrMembers(td, sectorKey) {
@@ -4813,11 +4854,6 @@
         }
     }
 
-    const US_SECTORS_KR = {
-        XLK:'기술', XLF:'금융', XLV:'헬스케어', XLE:'에너지', XLY:'임의소비재',
-        XLP:'필수소비재', XLI:'산업재', XLB:'소재', XLU:'유틸리티', XLRE:'부동산', XLC:'통신서비스'
-    };
-
     function sectorTheadHtml(region) {
         const cols = [
             ['섹터', ''],
@@ -4846,20 +4882,23 @@
             const name = row.name || row.sector || '';
             const ticker = region === 'us' ? `<span class="mapped-info">${row.ticker}</span>` : '';
             const sectorKey = region === 'kr' ? row.code : row.ticker;
-            const mappedKey = region === 'kr' ? (row.mapped_us || '') : ((row.mapped_kr || [])[0] || '');
+            const usPair = region === 'us' ? usFirstPair(row) : null;
+            const mappedKey = region === 'kr' ? (row.mapped_us || '') : (usPair ? usPair.code : '');
+            const mappedName = usPair ? usPair.name : '';
 
             const mapped = findMappedRs(region, row);
             let mappedStr = '';
             if (mapped) {
                 const mName = region === 'kr' ? mapped.ticker : (mapped.name || mapped.sector);
                 const sync = syncMarker(row.rs, mapped.rs);
-                mappedStr = `${formatPct(mapped.rs)}<span class="mapped-info">${mName}</span> ${sync}`;
+                const approx = (region === 'kr' && row.mapped_us_approx) ? '<span class="mapped-approx" title="딱 맞는 미국 ETF 가 없어 같은 묶음의 대표 ETF 와 비교">근사</span>' : '';
+                mappedStr = `${formatPct(mapped.rs)}<span class="mapped-info">${mName}</span>${approx} ${sync}`;
             } else {
                 mappedStr = '<span class="sync-none">—</span>';
             }
 
             const drillTd = region === 'kr' ? `<td><button class="drill-btn" onclick="event.stopPropagation();drillToStocks('${name}')">종목▸</button></td>` : '';
-            html += `<tr data-region="${region}" data-key="${sectorKey}" data-mapped="${mappedKey}" data-name="${name}">
+            html += `<tr data-region="${region}" data-key="${sectorKey}" data-mapped="${mappedKey}" data-mapped-name="${mappedName}" data-name="${name}">
                 <td>${name}${ticker}</td>
                 <td>${formatPct(row.sector_return)}</td>
                 <td>${formatPct(row.rs)}</td>
@@ -5007,8 +5046,6 @@
             leadersData.kr.themes['custom'] = data.kr.themes;
             leadersData.kr.sizes['custom'] = data.kr.sizes;
             leadersData.us['custom'] = data.us.sectors;
-            leadersData.us.wics_sectors = leadersData.us.wics_sectors || {};
-            leadersData.us.wics_sectors['custom'] = data.us.wics_sectors;
             leadersData.us.themes['custom'] = data.us.themes;
             leadersData.us.sizes['custom'] = data.us.sizes;
             sectorCustomMode = true;
