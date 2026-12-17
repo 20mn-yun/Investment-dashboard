@@ -275,6 +275,98 @@ def search_stock(query: str) -> dict:
     return res
 
 
+WL_MAX_ITEMS = 20
+
+
+def _wl_count(items):
+    items = items or []
+    return {"total": len(items), "kr": sum(1 for i in items if i.get("market") == "KR"),
+            "us": sum(1 for i in items if i.get("market") == "US")}
+
+
+def _watchlist_get():
+    d, err = _api("/api/watchlist", timeout=15)
+    if err:
+        return err
+    items = d.get("items") or []
+    return {"ok": True, "count": _wl_count(items),
+            "items": [{"market": (i.get("market") or "").lower(), "code": i.get("code"), "name": i.get("name"),
+                       "name_kr": i.get("name_kr"), "added_at": i.get("added_at")} for i in items]}
+
+
+def _watchlist_change(items, method):
+    if not isinstance(items, list) or not 1 <= len(items) <= WL_MAX_ITEMS:
+        return {"ok": False, "error": "bad_request", "message": f"items 는 1~{WL_MAX_ITEMS}개 항목의 목록"}
+    adding = method == "POST"
+    results, last_items, done = [], None, 0
+    names = {}
+    if not adding:
+        pre = _watchlist_get()
+        names = {(i["market"], i["code"]): i.get("name") for i in pre.get("items") or []}
+    for it in items:
+        it = it if isinstance(it, dict) else {}
+        raw_m, raw_c = str(it.get("market") or ""), str(it.get("code") or "")
+        market, code, terr = _target(raw_m, raw_c)
+        row = {"market": (market or raw_m).lower(), "code": code or raw_c, "name": None}
+        if terr:
+            results.append({**row, "status": "bad_code", "message": terr.get("message")})
+            continue
+        d, err = _api("/api/watchlist", timeout=30, method=method, body={"market": market, "code": code})
+        if err:
+            st = err.get("status")
+            status = "bad_code" if st == 400 else ("not_found" if st == 404 and adding else "error")
+            results.append({**row, "status": status, "message": err.get("error") or err.get("message")})
+            continue
+        last_items = d.get("items")
+        if adding:
+            row["name"] = (d.get("item") or {}).get("name")
+            status = "added" if d.get("added") else "already"
+            done += status == "added"
+        else:
+            row["name"] = names.get((market.lower(), code))
+            status = "removed" if d.get("removed") else "not_in_watchlist"
+            done += status == "removed"
+        results.append({**row, "status": status})
+    if last_items is None:
+        g = _watchlist_get()
+        count = g.get("count") if g.get("ok") else None
+    else:
+        count = _wl_count(last_items)
+    return {"ok": True, "results": results, ("added_count" if adding else "removed_count"): done, "count": count}
+
+
+@mcp.tool
+def get_watchlist() -> dict:
+    """워치리스트 전체(추가된 순서). count={total, kr, us}, items=[{market(kr|us), code, name, name_kr, added_at}]."""
+    require_allowed_email()
+    out = _watchlist_get()
+    log.info("get_watchlist total=%s", (out.get("count") or {}).get("total"))
+    return out
+
+
+@mcp.tool
+def add_to_watchlist(items: list[dict]) -> dict:
+    """워치리스트에 종목 추가. items=[{market(kr|us), code}] 1~20개. 넣기 전에 반드시 search_stock 으로 market 과 code 를 확정할 것.
+    넣으면 대시보드가 그 종목의 재무 자료를 받기 시작하고, 다음 배치부터 브리프·리포트 대상이 된다.
+    항목별 status: added(새로 넣음) | already(이미 있음) | not_found(종목 없음) | bad_code(형식 오류) | error. 한 항목이 실패해도 나머지는 계속 처리한다.
+    반환: results, added_count, count(처리 후 전체 종목 수 total·kr·us)."""
+    require_allowed_email()
+    out = _watchlist_change(items, "POST")
+    log.info("add_to_watchlist n=%d added=%s", len(items) if isinstance(items, list) else 0, out.get("added_count"))
+    return out
+
+
+@mcp.tool
+def remove_from_watchlist(items: list[dict]) -> dict:
+    """워치리스트에서 종목 삭제. items=[{market(kr|us), code}] 1~20개. 사용자가 명시적으로 빼 달라고 한 종목만 뺄 것.
+    빼도 나의 판단 메모(save_note)와 이미 저장된 재무·리포트 자료는 지워지지 않는다.
+    항목별 status: removed | not_in_watchlist(원래 없음) | bad_code(형식 오류) | error. 반환: results, removed_count, count(처리 후 total·kr·us)."""
+    require_allowed_email()
+    out = _watchlist_change(items, "DELETE")
+    log.info("remove_from_watchlist n=%d removed=%s", len(items) if isinstance(items, list) else 0, out.get("removed_count"))
+    return out
+
+
 # ---------------------------------------------------------------- ② 요약
 def _disclosure_items(market, code, days, limit=None):
     """공시 목록(날짜 필터·한 줄 요약). (items, err). KR 은 저장본 30분 TTL 이 지나면 DART 를 다시 읽는다(10초 안팎)."""
@@ -670,7 +762,7 @@ def get_notes(market: str, code: str) -> dict:
 
 @mcp.tool
 def save_note(market: str, code: str, field: str, text: str, date_memo: str = "") -> dict:
-    """나의 판단 저장(유일한 쓰기 도구). field 는 idea|assumptions|followup|risks (한글 이름도 허용) 중 하나, text 로 그 칸을 통째로 바꾼다
+    """나의 판단 저장(종목 판단 네 칸을 쓰는 도구). field 는 idea|assumptions|followup|risks (한글 이름도 허용) 중 하나, text 로 그 칸을 통째로 바꾼다
     (기존 내용은 변경 이력에 남고 Drive 마크다운에도 반영). date_memo 를 주면 날짜 메모 1건을 추가로 남긴다. 저장 후 전체 노트를 돌려준다.
     칸을 비우려면 text='' 를 보낼 것."""
     require_allowed_email()
