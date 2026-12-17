@@ -12,12 +12,14 @@ import sqlite3
 import sys
 import traceback
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 
 import requests
 
 from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument
 
 import telegram_report
+import link_reader
 import logging
 
 logger = logging.getLogger("tg_inbox")
@@ -126,6 +128,88 @@ def clean_news_article(text, msg_date):
         result = header + "\n" + body
 
     return result, (result != original)
+
+
+_LINK_URL_RE = re.compile(r"https?://[^\s<>()\"'\]\[]+")
+_LINK_TRAIL = ".,;:!?)…’”'\"]"
+_LINK_MAX = 3
+_LINK_MEMO_LONG = 200
+_LINK_PASTED_MIN = 500
+
+
+def _text_links(text):
+    """글 안의 http 링크(t.me 제외)를 나온 순서대로 중복 없이 돌려준다."""
+    out = []
+    for u in _LINK_URL_RE.findall(text or ""):
+        u = u.rstrip(_LINK_TRAIL)
+        h = (urlparse(u).hostname or "").lower()
+        if not h or h in ("t.me", "telegram.me") or h.endswith(".t.me"):
+            continue
+        if u not in out:
+            out.append(u)
+    return out
+
+
+def _link_norm(s):
+    return re.sub(r"[\W_]+", "", s or "")
+
+
+def fill_link_bodies(item):
+    """뉴스 자동 수록 글의 링크(앞에서 최대 3개)를 link_reader 로 읽어 text 를 다시 만든다. 바뀌었으면 True. 예외를 던지지 않는다."""
+    try:
+        original = item.get("text") or ""
+        urls = _text_links(original)
+        if not urls:
+            return False
+        rest = original
+        for u in urls:
+            rest = rest.replace(u, "")
+        rest = re.sub(r"[ \t]+\n", "\n", re.sub(r"\n{3,}", "\n\n", rest)).strip()
+        records, blocks, failed_lines = [], [], []
+        for u in urls[:_LINK_MAX]:
+            r = link_reader.read(u)
+            rec = {"url": u, "kind": r["kind"], "status": r["status"], "chars": r["chars"], "reason": r["reason"],
+                   "final_url": r["final_url"]}
+            records.append(rec)
+            if r["kind"] == "unsupported":
+                continue
+            if r["status"] == "failed":
+                failed_lines.append(f"[본문 못 읽음: {r['reason'] or '알 수 없음'}]")
+                continue
+            body = r["body"]
+            if len(rest) >= _LINK_PASTED_MIN and body and _link_norm(body)[:100] and _link_norm(body)[:100] in _link_norm(rest):
+                rec["note"] = "중복이라 덧붙이지 않음"
+                continue
+            head = [r["title"] or "(제목 없음)", f"출처 링크: {r['final_url'] or u}"]
+            if r["status"] == "partial":
+                head.append("[본문 일부만: 제목과 소개 문구]")
+            if r.get("summarized"):
+                head.append("[유튜브 요약]")
+            blocks.append((head, body))
+        item["link_fetch"] = records
+        if blocks:
+            memo = []
+            if rest:
+                memo = [f"내 메모: {' '.join(rest.split())}"] if len(rest) < _LINK_MEMO_LONG else ["내 메모:", original]
+            parts = []
+            for i, (head, body) in enumerate(blocks):
+                if i == 0:
+                    parts.append("\n".join(head + memo) + "\n\n" + body)
+                else:
+                    parts.append("\n".join(head) + "\n\n" + body)
+            new_text = "\n\n".join(parts)
+            if failed_lines:
+                new_text += "\n" + "\n".join(failed_lines)
+            item["raw_body"] = original
+            item["text"] = new_text
+        elif failed_lines:
+            item["text"] = original.rstrip() + "\n" + "\n".join(failed_lines)
+        summary = ", ".join(f"{x['kind']}/{x['status']}/{x['chars']}자" + (f"/{x['note']}" if x.get("note") else "") for x in records)
+        print(f"링크읽기 {item.get('id')}: {summary}", flush=True)
+        return item.get("text") != original
+    except Exception as e:
+        print(f"링크읽기 {item.get('id')} 실패: {type(e).__name__}: {e}", flush=True)
+        return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -281,6 +365,15 @@ def _normalize_text_for_hash(text):
     return s
 
 
+def _too_short(text, has_image, min_text_chars, link_channel=False):
+    """이미지 없는 글이 min_text_chars(링크 제외 글자 수) 미만이면 True. 뉴스 자동 수록 채널의 링크 글은 False."""
+    if has_image or not (text and text.strip()):
+        return False
+    if len(_normalize_text_for_hash(text)) >= min_text_chars:
+        return False
+    return not (link_channel and _text_links(text))
+
+
 def _text_key(text):
     norm = _normalize_text_for_hash(text)[:300]
     if not norm:
@@ -346,7 +439,7 @@ def _sweep_orphan_media(kept_items):
 
 
 async def _fetch_channel(client, username, last_id, limit, retention_cutoff_utc,
-                         min_text_chars, dedup, local_keys):
+                         min_text_chars, dedup, local_keys, link_channel=False):
     entity = await client.get_entity(_entity_ref(username))
     title = getattr(entity, "title", None) or username
     own_id = getattr(entity, "id", None)
@@ -394,9 +487,8 @@ async def _fetch_channel(client, username, last_id, limit, retention_cutoff_utc,
 
         if not has_text and not has_image:
             continue
-        if has_text and not has_image:
-            if len(_normalize_text_for_hash(text)) < min_text_chars:
-                continue
+        if _too_short(text, has_image, min_text_chars, link_channel):
+            continue
 
         origin_channel_id = None
         origin_post_id = None
@@ -464,7 +556,7 @@ async def _fetch_channel(client, username, last_id, limit, retention_cutoff_utc,
     return {"title": title, "max_id": max_id, "records": records, "channel_id": own_id}
 
 
-async def _collect_all(client, channels, state, limit, retention_cutoff_utc, min_text_chars, dedup):
+async def _collect_all(client, channels, state, limit, retention_cutoff_utc, min_text_chars, dedup, link_channels=frozenset()):
     results = {}
     local_keys = {}
     for username in channels:
@@ -473,7 +565,8 @@ async def _collect_all(client, channels, state, limit, retention_cutoff_utc, min
             results[username] = {
                 "ok": True,
                 "data": await _fetch_channel(client, username, last_id, limit,
-                                             retention_cutoff_utc, min_text_chars, dedup, local_keys),
+                                             retention_cutoff_utc, min_text_chars, dedup, local_keys,
+                                             username in link_channels),
             }
         except Exception as e:
             results[username] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -508,12 +601,27 @@ def collect_once():
     try:
         fetch = asyncio.run_coroutine_threadsafe(
             _collect_all(client, channels, snapshot.get("state", {}),
-                         limit, retention_cutoff_utc, min_text_chars, snapshot.get("dedup", {})),
+                         limit, retention_cutoff_utc, min_text_chars, snapshot.get("dedup", {}),
+                         auto_save_set & news_save_set),
             loop,
         ).result(timeout=180)
     except (concurrent.futures.TimeoutError, asyncio.TimeoutError):
         # 클라이언트가 응답하지 않는 경우 무한 대기를 막고 명확한 에러를 반환
         return {"status": "error", "error": "telegram fetch timeout (클라이언트 응답 없음)"}
+
+    link_channels = auto_save_set & news_save_set
+    for username in channels:
+        if username not in link_channels:
+            continue
+        try:
+            res = fetch.get(username) or {}
+            if not res.get("ok"):
+                continue
+            for rec in (res.get("data") or {}).get("records") or []:
+                if rec.get("kind") == "new" and rec.get("item"):
+                    fill_link_bodies(rec["item"])
+        except Exception as e:
+            print(f"[tg_inbox] 링크읽기 {username} 실패: {type(e).__name__}: {e}", flush=True)
 
     with _data_lock:
         data = _load_data()
@@ -570,7 +678,7 @@ def collect_once():
                         msg_date = (item.get("date") or now_kst_iso)[:10]
                         cleaned_text, did_clean = clean_news_article(item.get("text", ""), msg_date)
                         if did_clean:
-                            item["raw_body"] = item.get("text", "")
+                            item.setdefault("raw_body", item.get("text", ""))
                             item["text"] = cleaned_text
                             print(f"뉴스정제 {item['id']} ({username}): "
                                   f"{len(item.get('raw_body') or '')}→{len(cleaned_text)}자", flush=True)
