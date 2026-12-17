@@ -7,6 +7,8 @@ API 에 거래 고유 번호가 없고 동 정보가 등기 뒤에 채워지므�
   --backfill --from=200601 [--to=YYYYMM] [--lawd=11440] [--max-calls=N]  처음 전체 받기(끊겨도 이어받음)
   --update [--months=3]                                                최근 몇 달 다시 받기
   --list-names 검색어 [--lawd=11440]                                   저장된 실제 단지명(aptNm) 후보
+  --summary                                                            기준가 재계산 → cache/realestate_summary.json
+  --show [검색어]                                                      기준가표를 터미널에 출력(고점 평균가에 쓴 거래 포함)
 """
 import argparse
 import json
@@ -16,6 +18,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 import requests
 from dotenv import load_dotenv
@@ -29,6 +32,7 @@ CONFIG_PATH = os.path.join(_BD, "realestate_config.json")
 CACHE_DIR = os.path.join(_BD, "cache")
 DB_PATH = os.path.join(CACHE_DIR, "realestate.db")
 PROGRESS_PATH = os.path.join(CACHE_DIR, "realestate_trades_progress.json")
+SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_summary.json")
 DART_CFG_PATH = os.path.join(_BD, "dart_monitor_config.json")
 
 CALL_INTERVAL = 1.0
@@ -369,6 +373,158 @@ def list_names(query, lawd=None):
         con.close()
 
 
+def _area_trades(con, cx, area, exclude_direct):
+    names = [n for n in (cx.get("molit_names") or []) if n]
+    if not names or not cx.get("lawd_cd"):
+        return []
+    sql = ("SELECT deal_date, apt_nm, apt_dong, floor, excl_area, amount FROM apt_trades "
+           f"WHERE lawd_cd=? AND apt_nm IN ({','.join('?' * len(names))}) AND excl_area BETWEEN ? AND ? "
+           "AND cancelled=0 AND deal_date IS NOT NULL AND amount IS NOT NULL")
+    if exclude_direct:
+        sql += " AND is_direct=0"
+    sql += " ORDER BY deal_date, id"
+    rows = con.execute(sql, [cx["lawd_cd"], *names, area["excl_min"], area["excl_max"]]).fetchall()
+    return [{"date": r[0], "apt_nm": r[1], "dong": r[2], "floor": r[3], "area": r[4], "amount": r[5]} for r in rows]
+
+
+def _in_period(t, b):
+    ym = t["date"][:7]
+    return ym >= b["from"] and (not b.get("to") or ym <= b["to"])
+
+
+def _discounts(amount, discounts):
+    return {str(int(round(d * 100))): int(round(amount * (1 - d))) for d in discounts}
+
+
+def peak_average(trades, peak, cfg):
+    """최고가 거래 계약일 앞뒤 N일(기간 밖 포함) 거래 평균. 최소 건수 미만이면 넓은 기간으로, 그래도 모자라면 거래 부족."""
+    base = datetime.strptime(peak["date"], "%Y-%m-%d").date()
+    first = int(cfg.get("peak_window_days", 30))
+    windows = [first, int(cfg.get("peak_window_fallback_days", 60))]
+    need = int(cfg.get("peak_window_min_trades", 3))
+    w = []
+    for days in windows:
+        w = [t for t in trades if abs((datetime.strptime(t["date"], "%Y-%m-%d").date() - base).days) <= days]
+        if len(w) >= need:
+            amts = [t["amount"] for t in w]
+            return {"status": "ok", "avg": int(round(sum(amts) / len(amts))), "count": len(w), "min": min(amts),
+                    "max": max(amts), "window_days": days, "fallback": days != first, "trades": w}
+    return {"status": "insufficient", "note": "거래 부족", "count": len(w), "window_days": windows[-1], "trades": w}
+
+
+def _baseline(trades, b, cfg, with_discounts):
+    out = {"label": b.get("label", ""), "from": b["from"], "to": b.get("to")}
+    in_p = [t for t in trades if _in_period(t, b)]
+    if not in_p:
+        return dict(out, status="no_trades", note="거래 없음", count=0, max=None, avg=None)
+    peak = max(in_p, key=lambda t: (t["amount"], t["date"]))
+    mx = dict(peak)
+    avg = peak_average(trades, peak, cfg)
+    if with_discounts:
+        mx["discounts"] = _discounts(peak["amount"], cfg.get("discounts", []))
+        if avg["status"] == "ok":
+            avg["discounts"] = _discounts(avg["avg"], cfg.get("discounts", []))
+    return dict(out, status="ok", count=len(in_p), max=mx, avg=avg)
+
+
+def _lawd_months(con, lawd):
+    r = con.execute("SELECT COUNT(*), MIN(deal_ymd), MAX(deal_ymd) FROM trade_months WHERE lawd_cd=?", (lawd,)).fetchone()
+    return {"months": r[0], "from": r[1], "to": r[2]}
+
+
+def compute_summary(cfg=None):
+    cfg = cfg if cfg is not None else load_config()
+    bl = cfg.get("baselines", {})
+    excl = bool(cfg.get("exclude_direct_deals", True))
+    con = connect()
+    out = {"generated_at": datetime.now().isoformat(timespec="seconds"),
+           "baselines": {k: v.get("label", k) for k, v in bl.items()},
+           "exclude_direct_deals": excl, "discounts": cfg.get("discounts", []),
+           "peak_window": {k: cfg.get(k) for k in ("peak_window_days", "peak_window_fallback_days", "peak_window_min_trades")},
+           "alert_basis": cfg.get("alert_basis", "max"), "complexes": []}
+    try:
+        for cx in cfg.get("complexes", []):
+            item = {k: cx.get(k) for k in ("key", "name", "naver_complex_no", "lawd_cd", "molit_names")}
+            item["data"] = _lawd_months(con, cx.get("lawd_cd")) if cx.get("lawd_cd") else {"months": 0}
+            item["areas"] = []
+            for area in cx.get("areas", []):
+                trades = _area_trades(con, cx, area, excl)
+                a = {"label": area.get("label"), "excl_min": area.get("excl_min"), "excl_max": area.get("excl_max"),
+                     "trades_total": len(trades)}
+                for k in ("all_time", "period", "prev_peak"):
+                    if k in bl:
+                        a[k] = _baseline(trades, bl[k], cfg, k in ("all_time", "period"))
+                if "period" in bl:
+                    top3 = sorted([t for t in trades if _in_period(t, bl["period"])], key=lambda t: (-t["amount"], t["date"]))[:3]
+                    a["period_top3"] = {"avg": int(round(sum(t["amount"] for t in top3) / len(top3))) if top3 else None,
+                                        "trades": top3}
+                a["recent_trades"] = list(reversed(trades[-10:]))
+                item["areas"].append(a)
+            out["complexes"].append(item)
+    finally:
+        con.close()
+    return out
+
+
+def write_summary(summary=None):
+    from watchlist import atomic_write_json
+    summary = summary if summary is not None else compute_summary()
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    atomic_write_json(SUMMARY_PATH, summary)
+    return summary
+
+
+def eok(amount):
+    if amount is None:
+        return ""
+    v = (Decimal(int(amount)) / Decimal(10000)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    t = f"{v:.2f}"
+    return (t[:-1] if t.endswith("0") else t) + "억"
+
+
+def _tline(t):
+    return f"{t['date']} | {t['apt_nm']} | {t['dong'] or '-'}동 | {t['floor']}층 | 전용 {t['area']} | {t['amount']:,}만원({eok(t['amount'])})"
+
+
+def print_summary(summary, query=""):
+    q = (query or "").replace(" ", "")
+    print(f"기준가표 ({summary['generated_at']}) · 해제 거래 제외" + (" · 직거래 제외" if summary["exclude_direct_deals"] else ""))
+    print(f"고점 평균가: 최고가 계약일 앞뒤 {summary['peak_window']['peak_window_days']}일, "
+          f"{summary['peak_window']['peak_window_min_trades']}건 미만이면 {summary['peak_window']['peak_window_fallback_days']}일")
+    for cx in summary["complexes"]:
+        if q and q not in (cx.get("name") or "").replace(" ", ""):
+            continue
+        print(f"\n■ {cx['name']} [{cx['lawd_cd']}] 국토부 이름 {cx['molit_names']} / 받은 달 {cx['data']}")
+        for a in cx["areas"]:
+            print(f"\n  ▶ {a['label']}㎡ (전용 {a['excl_min']}~{a['excl_max']}, 계산에 쓴 거래 {a['trades_total']}건)")
+            for k in ("all_time", "period", "prev_peak"):
+                b = a.get(k)
+                if not b:
+                    continue
+                head = f"  [{b['label']}] {b['from']}~{b['to'] or '현재'}"
+                if b["status"] != "ok":
+                    print(f"{head}: {b['note']}")
+                    continue
+                m, v = b["max"], b["avg"]
+                disc = "".join(f" / -{p}% {eok(x)}" for p, x in (m.get("discounts") or {}).items())
+                print(f"{head} 기간 안 거래 {b['count']}건")
+                print(f"    (A) 최고가 {eok(m['amount'])} ({m['amount']:,}만원){disc}")
+                print(f"        {_tline(m)}")
+                if v["status"] == "ok":
+                    vd = "".join(f" / -{p}% {eok(x)}" for p, x in (v.get("discounts") or {}).items())
+                    print(f"    (B) 고점 평균가 {eok(v['avg'])} ({v['avg']:,}만원) {v['count']}건, 범위 {eok(v['min'])}~{eok(v['max'])}, "
+                          f"앞뒤 {v['window_days']}일{' (넓힘)' if v['fallback'] else ''}{vd}")
+                else:
+                    print(f"    (B) 고점 평균가: {v['note']} (앞뒤 {v['window_days']}일에 {v['count']}건)")
+                for t in v["trades"]:
+                    print(f"        · {_tline(t)}{'  ← 최고가' if t == {kk: m[kk] for kk in t} else ''}")
+            pt = a.get("period_top3") or {}
+            if pt.get("trades"):
+                print(f"  [참고] {summary['baselines'].get('period', 'period')} 상위 3건 평균 {eok(pt['avg'])}: "
+                      + ", ".join(f"{t['date']} {t['floor']}층 {eok(t['amount'])}" for t in pt["trades"]))
+            print("  [참고] 최근 실거래 3건: " + ", ".join(f"{t['date']} {t['floor']}층 {eok(t['amount'])}" for t in a["recent_trades"][:3]))
+
+
 def _fail(e):
     reason = str(e)
     print(f"[realestate_trades] 실패({getattr(e, 'kind', type(e).__name__)}): {reason}", flush=True)
@@ -383,6 +539,8 @@ def main():
     p.add_argument("--backfill", action="store_true")
     p.add_argument("--update", action="store_true")
     p.add_argument("--list-names", dest="list_names", default=None)
+    p.add_argument("--summary", action="store_true")
+    p.add_argument("--show", nargs="?", const="", default=None)
     p.add_argument("--from", dest="start", default="200601")
     p.add_argument("--to", dest="end", default=None)
     p.add_argument("--lawd", default=None)
@@ -395,6 +553,13 @@ def main():
         print(f"'{a.list_names}' 단지명 후보 {len(rows)}개")
         for r in rows:
             print(f"  [{r[0]}] {r[1]} | {r[2]} {r[4] or ''} | aptSeq {r[3]} | 건축 {r[5]} | {r[6]}건 {r[7]}~{r[8]}")
+        return 0
+    if a.summary and not (a.backfill or a.update):
+        s = write_summary()
+        print(f"[realestate_trades] 기준가 요약 저장: {SUMMARY_PATH} (단지 {len(s['complexes'])}개)")
+        return 0
+    if a.show is not None:
+        print_summary(compute_summary(), a.show)
         return 0
     if not (a.backfill or a.update):
         p.print_help()
@@ -409,6 +574,9 @@ def main():
             update(lawds, a.months)
     except FetchStop as e:
         return _fail(e)
+    if a.summary:
+        write_summary()
+        print(f"[realestate_trades] 기준가 요약 저장: {SUMMARY_PATH}")
     return 0
 
 

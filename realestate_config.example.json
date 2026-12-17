@@ -5,6 +5,10 @@
     "prev_peak": {"label": "21~22년 전고점", "from": "2021-01", "to": "2022-06"}
   },
   "discounts": [0.10, 0.15],
+  "peak_window_days": 30,
+  "peak_window_fallback_days": 60,
+  "peak_window_min_trades": 3,
+  "alert_basis": "max",
   "exclude_direct_deals": true,
   "listing_poll_minutes": 60,
   "tenant_keywords": ["세안고", "세 안고", "전세안고", "전세 안고", "전세끼고", "전세 끼고", "갭"],
