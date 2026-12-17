@@ -256,7 +256,7 @@ def tenant_terms(texts, keywords):
     return sorted({k for k in keywords if k and k in joined})
 
 
-def parse_group(item, keywords):
+def parse_group(item, keywords, movein_keywords=()):
     """묶음(같은 집의 여러 중개사 매물) 하나를 한 집으로. 호가는 묶음 안 최저가(만원)."""
     rep = item.get("representativeArticleInfo") or {}
     dup = item.get("duplicatedArticleInfo") or {}
@@ -271,7 +271,6 @@ def parse_group(item, keywords):
     confirm = [((a.get("verificationInfo") or {}).get("articleConfirmDate") or "") for a in arts]
     exposure = [((a.get("verificationInfo") or {}).get("exposureStartDate") or "") for a in arts]
     rep_desc = ((rep.get("articleDetail") or {}).get("articleFeatureDescription") or "").strip()
-    terms = tenant_terms(descs, keywords)
     return {
         "rep_article_no": str(rep.get("articleNumber")),
         "article_nos": sorted({str(a.get("articleNumber")) for a in arts + [rep] if a.get("articleNumber")}),
@@ -282,16 +281,48 @@ def parse_group(item, keywords):
         "naver_groups": 1,
         "supply_area": (rep.get("spaceInfo") or {}).get("supplySpace"),
         "floor_text": floor_text, "floor": fl, "total_floor": total_fl,
+        "floor_texts": sorted({f for f in floor_texts + [floor_text] if f}),
         "direction": (rep.get("articleDetail") or {}).get("direction"),
         "price": min(prices) // 10000, "price_max": max(prices) // 10000,
         "realtor_count": dup.get("realtorCount") or 1,
         "description": rep_desc or next((d for d in descs if d), ""),
         "descriptions": [d for d in dict.fromkeys(descs) if d],
-        "tenant": bool(terms), "tenant_terms": terms,
+        "tenant_terms": tenant_terms(descs, keywords),
+        "movein_terms": tenant_terms(descs, movein_keywords),
         "confirm_date": max([c for c in confirm if c] or [""]) or None,
         "exposure_date": min([e for e in exposure if e] or [""]) or None,
         "price_change_status": (rep.get("priceInfo") or {}).get("priceChangeStatus"),
     }
+
+
+def _floor_kind(text):
+    m = re.match(r"\s*(-?\d+|[저중고])\s*/\s*(\d+)", text or "")
+    if not m:
+        return None, None, None
+    v, total = m.group(1), int(m.group(2))
+    return (None, v, total) if v in "저중고" else (int(v), None, total)
+
+
+def floors_compatible(a, b):
+    fa, ba, ta = _floor_kind(a)
+    fb, bb, tb = _floor_kind(b)
+    if ta is None or tb is None:
+        return True
+    if ta != tb:
+        return False
+    if fa is not None and fb is not None:
+        return fa == fb
+    if ba and bb:
+        return {ba, bb} != {"저", "고"}
+    f, band = (fa, bb) if fa is not None else (fb, ba)
+    if f is None or band is None:
+        return True
+    r = f / ta
+    return {"저": r <= 0.5, "고": r >= 0.5, "중": 0.2 <= r <= 0.8}[band]
+
+
+def _units_floor_ok(u, g):
+    return all(floors_compatible(x, y) for x in u["floor_texts"] for y in g["floor_texts"])
 
 
 def _combine(hit, g):
@@ -301,7 +332,8 @@ def _combine(hit, g):
     hit["naver_groups"] += g["naver_groups"]
     hit["descriptions"] = list(dict.fromkeys(hit["descriptions"] + g["descriptions"]))
     hit["tenant_terms"] = sorted(set(hit["tenant_terms"]) | set(g["tenant_terms"]))
-    hit["tenant"] = bool(hit["tenant_terms"])
+    hit["movein_terms"] = sorted(set(hit["movein_terms"]) | set(g["movein_terms"]))
+    hit["floor_texts"] = sorted(set(hit["floor_texts"]) | set(g["floor_texts"]))
     hit["description"] = hit["description"] or g["description"]
     dates = [d for d in (hit["exposure_date"], g["exposure_date"]) if d]
     hit["exposure_date"] = min(dates) if dates else None
@@ -311,17 +343,25 @@ def _combine(hit, g):
         hit["floor"], hit["total_floor"], hit["floor_text"] = g["floor"], g["total_floor"], g["floor_text"]
 
 
-def merge_units(groups, by_article=None):
+def finalize_unit(u, low_floor_max=3):
+    u["tenant"] = bool(u["tenant_terms"])
+    u["check"] = bool(u["tenant_terms"] and u["movein_terms"])
+    band = _floor_kind(u.get("floor_text"))[1]
+    u["low"] = (u["floor"] is not None and u["floor"] <= low_floor_max) or (u["floor"] is None and band == "저")
+    return u
+
+
+def merge_units(groups, by_article=None, low_floor_max=3):
     """네이버가 확인 방식별로 따로 묶은 같은 집을 합친다. 이전 회차에 같은 집으로 저장된 매물이 들어 있거나,
-    동·타입·정확한 층·총층·향이 같고 호가 범위가 겹칠 때만."""
+    동·면적 타입·향·호가(묶음 최저가)가 같고 층 표기가 서로 모순되지 않을 때."""
     by_article = by_article or {}
     out = []
     for g in sorted(groups, key=lambda x: -x["realtor_count"]):
-        key = (g["dong"], g["type_name"], g["floor"], g["total_floor"], g["direction"])
+        key = (g["dong"], g["type_name"], g["direction"], g["price"])
         uids = {by_article[n] for n in g["article_nos"] if n in by_article}
         hit = next((u for u in out if uids & u["_uids"]), None)
-        if hit is None and g["floor"] is not None and g["dong"] and g["type_name"]:
-            hit = next((u for u in out if u["_key"] == key and g["price"] <= u["price_max"] and u["price"] <= g["price_max"]), None)
+        if hit is None and g["dong"] and g["type_name"]:
+            hit = next((u for u in out if u["_key"] == key and _units_floor_ok(u, g)), None)
         if hit is None:
             out.append(dict(g, _key=key, _uids=set(uids)))
             continue
@@ -330,6 +370,7 @@ def merge_units(groups, by_article=None):
     for u in out:
         u.pop("_key", None)
         u.pop("_uids", None)
+        finalize_unit(u, low_floor_max)
     return out
 
 
@@ -393,11 +434,25 @@ def _pct(price, base):
     return None if not base else round((price / base - 1) * 100, 1)
 
 
+CHECK_NOTE = "입주 가능 표기 있음 — 임대차 확인 필요"
+
+
+def floor_label(g):
+    if g.get("floor") is not None:
+        return f"{g['floor']}층"
+    return f"{g['floor_text'].split('/')[0]}층" if g.get("floor_text") else ""
+
+
+def kind_label(g):
+    return ("세 낀 매물(확인 필요)" if g.get("check") else "세 낀 매물") if g.get("tenant") else "일반 매물"
+
+
 def alert_text(cx, area, g, level, barea, period_label, kind, old_price=None, test=False):
     avg, mx = basis_prices(barea)
     head = f"[부동산]{' (시험)' if test else ''} {LEVEL_ICON.get(level, '')} {cx['name']} 전용 {area['label']}㎡"
-    floor = f"{g['floor']}층" if g.get("floor") is not None else (f"{g['floor_text'].split('/')[0]}층" if g.get("floor_text") else "")
-    where = " ".join(x for x in (f"{g['dong']}동" if g.get("dong") else "", floor) if x)
+    fl = floor_label(g)
+    low = " (저층)" if g.get("low") and fl != "저층" else ""
+    where = " ".join(x for x in (f"{g['dong']}동" if g.get("dong") else "", fl) if x) + low
     parts = []
     if avg:
         parts.append(f"{re.sub(r'\(.*?\)', '', period_label)} 고점 평균가 대비 {_pct(g['price'], avg):+.1f}%")
@@ -405,9 +460,11 @@ def alert_text(cx, area, g, level, barea, period_label, kind, old_price=None, te
         parts.append(f"최고가 대비 {_pct(g['price'], mx):+.1f}%")
     kind_txt = "신규 등록" if kind == "new" else f"가격 인하({eok(old_price)} → {eok(g['price'])})"
     lines = [f"{head} {where}".rstrip(), f"{eok(g['price'])} ({' / '.join(parts)})" if parts else eok(g["price"]),
-             f"{'세 낀 매물' if g['tenant'] else '일반 매물'} · {kind_txt}"]
+             f"{'세 낀 매물' if g.get('tenant') else '일반 매물'} · {kind_txt}"]
+    if g.get("check"):
+        lines.append(CHECK_NOTE)
     if g.get("exposure_date"):
-        lines.append(f"처음 올라온 날 {g['exposure_date']}")
+        lines.append(f"최초 등록(묶음 기준) {g['exposure_date']}")
     lines.append(ARTICLE_LINK.format(g["rep_article_no"]) if g.get("rep_article_no") else cx.get("naver_url", ""))
     return "\n".join(lines)
 
@@ -444,7 +501,11 @@ def connect():
             active INTEGER NOT NULL,
             price_history TEXT NOT NULL,
             alert_level INTEGER NOT NULL DEFAULT 0,
-            alert_price INTEGER
+            alert_price INTEGER,
+            movein_terms TEXT,
+            tenant_check INTEGER NOT NULL DEFAULT 0,
+            low_floor INTEGER NOT NULL DEFAULT 0,
+            floor_texts TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_listings_complex ON listings(complex_key, active);
         CREATE TABLE IF NOT EXISTS listing_runs (
@@ -458,6 +519,12 @@ def connect():
             message TEXT
         );
     """)
+    have = {r[1] for r in con.execute("PRAGMA table_info(listings)")}
+    for col, decl in (("movein_terms", "TEXT"), ("tenant_check", "INTEGER NOT NULL DEFAULT 0"),
+                      ("low_floor", "INTEGER NOT NULL DEFAULT 0"), ("floor_texts", "TEXT")):
+        if col not in have:
+            con.execute(f"ALTER TABLE listings ADD COLUMN {col} {decl}")
+    con.commit()
     return con
 
 
@@ -516,32 +583,50 @@ def save(con, cx, judged, now):
             con.execute("""INSERT OR REPLACE INTO listings (unit_id, complex_key, complex_no, area_label, excl_area, supply_area, dong,
                 floor_text, floor, total_floor, direction, price, price_max, rep_article_no, article_nos, realtor_count, description,
                 descriptions, tenant, tenant_terms, confirm_date, exposure_date, first_seen, last_seen, active, price_history,
-                alert_level, alert_price) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                alert_level, alert_price, movein_terms, tenant_check, low_floor, floor_texts)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (uid, cx["key"], j["complex_no"], j["area"]["label"] if j["area"] else None, j["excl_area"], j["supply_area"],
                          j["dong"], j["floor_text"], j["floor"], j["total_floor"], j["direction"], j["price"], j["price_max"],
                          j["rep_article_no"], json.dumps(j["article_nos"]), j["realtor_count"], j["description"],
                          json.dumps(j["descriptions"], ensure_ascii=False), 1 if j["tenant"] else 0,
                          json.dumps(j["tenant_terms"], ensure_ascii=False), j["confirm_date"], j["exposure_date"],
-                         row[3] if row else now, now, 1, json.dumps(hist), lvl, alert_price))
+                         row[3] if row else now, now, 1, json.dumps(hist), lvl, alert_price,
+                         json.dumps(j["movein_terms"], ensure_ascii=False), 1 if j["check"] else 0, 1 if j["low"] else 0,
+                         json.dumps(j["floor_texts"], ensure_ascii=False)))
         gone = [r[0] for r in con.execute("SELECT unit_id FROM listings WHERE complex_key=? AND active=1", (cx["key"],)) if r[0] not in seen]
         con.executemany("UPDATE listings SET active=0 WHERE unit_id=?", [(u,) for u in gone])
     return len(gone)
 
 
+LISTING_KEYS = ("unit_id", "rep_article_no", "dong", "floor_text", "floor", "total_floor", "direction", "excl_area", "type_name",
+                "price", "price_max", "tenant", "check", "low", "tenant_terms", "movein_terms", "realtor_count", "naver_groups",
+                "exposure_date", "confirm_date", "level", "passes_filters", "description")
+
+
+def _min_info(rows):
+    if not rows:
+        return None
+    r = min(rows, key=lambda x: (x["price"], -x["realtor_count"]))
+    same = [x for x in rows if x["price"] == r["price"]]
+    return {"price": r["price"], "unit_id": r["unit_id"], "count_at_min": len(same),
+            "low": all(x.get("low") for x in same), "check": all(x.get("check") for x in same)}
+
+
 def area_summary(judged_or_rows, cx):
     out = {}
     for a in cx.get("areas", []):
-        rows = [r for r in judged_or_rows if r.get("area") and r["area"]["label"] == a["label"]]
-        ten = [r["price"] for r in rows if r["tenant"]]
-        nor = [r["price"] for r in rows if not r["tenant"]]
+        rows = [r for r in judged_or_rows if r.get("area") and str(r["area"]["label"]) == str(a["label"])]
+        ten = [r for r in rows if r["tenant"]]
+        nor = [r for r in rows if not r["tenant"]]
+        mt, mn = _min_info(ten), _min_info(nor)
         out[str(a["label"])] = {
             "name": f"전용 {a['label']}㎡", "count_tenant": len(ten), "count_normal": len(nor),
-            "min_tenant": min(ten) if ten else None, "min_normal": min(nor) if nor else None,
-            "min_all": min(ten + nor) if (ten or nor) else None,
-            "listings": sorted([{k: r.get(k) for k in ("unit_id", "rep_article_no", "dong", "floor_text", "floor", "excl_area",
-                                                       "price", "price_max", "tenant", "tenant_terms", "realtor_count",
-                                                       "exposure_date", "confirm_date", "level", "description")}
-                                | {"link": ARTICLE_LINK.format(r["rep_article_no"])} for r in rows], key=lambda x: x["price"]),
+            "count_check": sum(1 for r in ten if r.get("check")),
+            "min_tenant": mt["price"] if mt else None, "min_normal": mn["price"] if mn else None,
+            "min_tenant_info": mt, "min_normal_info": mn,
+            "min_all": min(r["price"] for r in rows) if rows else None,
+            "listings": sorted([{k: r.get(k) for k in LISTING_KEYS} | {"link": ARTICLE_LINK.format(r["rep_article_no"])} for r in rows],
+                               key=lambda x: (x["price"], -x["realtor_count"])),
         }
     return out
 
@@ -566,6 +651,8 @@ def fail_alert(reason, state, dry):
 def run(dry=False, only=None):
     cfg = load_config()
     keywords = cfg.get("tenant_keywords", [])
+    movein = cfg.get("movein_keywords", [])
+    low_max = int(cfg.get("low_floor_max", 3))
     baseline = _read_json(BASELINE_PATH, None)
     period_label = (cfg.get("baselines", {}).get("period") or {}).get("label", "기준 기간")
     state = _state()
@@ -596,7 +683,7 @@ def run(dry=False, only=None):
                     code = 1
                     break
                 units, by_article = _existing_units(con, cx["key"])
-                groups = merge_units([parse_group(it, keywords) for it in raw], by_article)
+                groups = merge_units([parse_group(it, keywords, movein) for it in raw], by_article, low_max)
                 first = not state["initialized"].get(cx["key"]) and not units
                 judged = judge(cx, groups, units, by_article, baseline)
                 to_alert = [j for j in judged if j["notify"]]
@@ -610,14 +697,20 @@ def run(dry=False, only=None):
                         lines = [f"[부동산] {cx['name']} 매물 추적 시작 — 지금 조건에 맞는 매물 {len(to_alert)}건"]
                         for j in sorted(to_alert, key=lambda x: x["price"])[:15]:
                             avg, _ = basis_prices(j["barea"])
-                            lines.append(f"{LEVEL_ICON[j['level']]} 전용 {j['area']['label']}㎡ {j.get('dong') or '?'}동 {j['floor_text']} "
-                                         f"{eok(j['price'])} ({'세 낀' if j['tenant'] else '일반'}, 평균가 대비 {_pct(j['price'], avg):+.1f}%)")
-                        tg_send("\n".join(lines))
+                            tags = ", ".join(x for x in (kind_label(j), "저층" if j["low"] else "") if x)
+                            lines.append(f"{LEVEL_ICON[j['level']]} 전용 {j['area']['label']}㎡ {j.get('dong') or '?'}동 {floor_label(j)} "
+                                         f"{eok(j['price'])} ({tags}, 평균가 대비 {_pct(j['price'], avg):+.1f}%) "
+                                         f"{ARTICLE_LINK.format(j['rep_article_no'])}")
+                        if any(j["check"] for j in to_alert):
+                            lines.append(f"(확인 필요: {CHECK_NOTE})")
+                        lines.append("최초 등록일은 묶음 기준. 이후에는 신규 등록·가격 인하 매물만 1건씩 알림")
+                        print(f"  첫 회차 요약 알림 발송: {'성공' if tg_send(chr(10).join(lines)) else '실패'}", flush=True)
                     state["initialized"][cx["key"]] = now
                 else:
                     gone = save(con, cx, judged, now)
                     for j in to_alert:
-                        tg_send(alert_text(cx, j["area"], j, j["level"], j["barea"], period_label, j["kind"], j["old_price"]))
+                        ok = tg_send(alert_text(cx, j["area"], j, j["level"], j["barea"], period_label, j["kind"], j["old_price"]))
+                        print(f"  알림 발송 {j['unit_id']} {eok(j['price'])}: {'성공' if ok else '실패'}", flush=True)
                 with con:
                     con.execute("INSERT INTO listing_runs (run_at, complex_key, status, groups, requests, seconds, message) VALUES (?,?,?,?,?,?,?)",
                                 (now, cx["key"], "ok", len(judged), results[cx["key"]]["requests"], results[cx["key"]]["seconds"],
@@ -668,8 +761,8 @@ def print_results(results, period_label):
                 mark = LEVEL_ICON.get(j["level"], "  ")
                 rng = f"~{eok(j['price_max'])}" if j["price_max"] != j["price"] else ""
                 print(f"    {mark} {eok(j['price'])}{rng} | {j.get('dong') or '?'}동 {j['floor_text']} | 전용 {j['excl_area']} | "
-                      f"{'세 낀' if j['tenant'] else '일반'}{'(' + ','.join(j['tenant_terms']) + ')' if j['tenant_terms'] else ''} | "
-                      f"중개 {j['realtor_count']}곳{'(묶음 ' + str(j['naver_groups']) + '개 합침)' if j['naver_groups'] > 1 else ''} | 처음 {j['exposure_date']} | 평균가 대비 {_pct(j['price'], avg) if avg else '-'}%"
+                      f"{kind_label(j)}{'(' + ','.join(j['tenant_terms'] + j['movein_terms']) + ')' if j['tenant_terms'] else ''}{' | 저층' if j['low'] else ''} | {j.get('direction') or '-'} | "
+                      f"중개 {j['realtor_count']}곳{'(묶음 ' + str(j['naver_groups']) + '개 합침)' if j['naver_groups'] > 1 else ''} | 최초 등록 {j['exposure_date']} | 평균가 대비 {_pct(j['price'], avg) if avg else '-'}%"
                       f"{' | 필터 제외' if not j['passes_filters'] else ''} | {ARTICLE_LINK.format(j['rep_article_no'])}")
         other = [x for x in j_all if not x["area"]]
         if other:
@@ -699,7 +792,8 @@ def test_alert():
     finally:
         con.close()
     g = {"rep_article_no": row[0] if row else None, "dong": row[1] if row else None, "floor_text": row[2] if row else "",
-         "floor": row[3] if row else None, "exposure_date": row[4] if row else None, "price": price, "tenant": True}
+         "floor": row[3] if row else None, "exposure_date": row[4] if row else None, "price": price, "tenant": True,
+         "check": True, "low": bool(row and row[3] is not None and row[3] <= int(cfg.get("low_floor_max", 3)))}
     text = alert_text(cx, area, g, grade(price, barea)[0] or 1, barea, period_label, "new", test=True)
     print(text)
     ok = tg_send(text)
