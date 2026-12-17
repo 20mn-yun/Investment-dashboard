@@ -11017,7 +11017,7 @@
                      (start !== false && qs.slice(0, 2).some(q => q.transcript === 'missing'));
         if (busy) sv.callsTimer = setTimeout(() => svLoadCalls(busy && !qs.some(q => q.translate_job && !['done', 'failed'].includes(q.translate_job.stage)) ? undefined : false), 3000);
         // 5-D: 열기 때 뒤에서 뽑는 최신 분기 가이던스 — 생기면 요약 표(추정 열)만 다시. 없는 동안 8초 간격 최대 6번 확인
-        if (d.market === 'US') {
+        if (sv.calls.market === 'US') {
             const lq = qs.find(q => q.transcript === 'ok');
             const gAt = lq && lq.guidance ? (lq.guidance.at || 'ok') : null;
             if (gAt && sv.guidAt !== undefined && sv.guidAt !== gAt) svLoadEstimates(t);
