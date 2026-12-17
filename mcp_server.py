@@ -1744,6 +1744,121 @@ def get_foreign_flow(days: int = 20) -> dict:
     return out
 
 
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _r2(v):
+    return None if v is None else round(float(v), 2)
+
+
+def _period_days(dates, p_start, p_end):
+    before = [d for d in dates if d < p_start]
+    inside = [d for d in dates if p_start <= d <= p_end]
+    if not before or not inside:
+        return None
+    return before[-1], inside[-1], len(inside)
+
+
+def _ranked(rows):
+    rows.sort(key=lambda r: (r["return"] is None, -(r["return"] or 0)))
+    out, n = [], 0
+    for r in rows:
+        if r["return"] is not None:
+            n += 1
+        out.append(dict({"rank": n if r["return"] is not None else None}, **r))
+    return out
+
+
+def _sector_returns(week, start, end):
+    week, start, end = (week or "").strip(), (start or "").strip(), (end or "").strip()
+    for v in (week, start, end):
+        if v and not _DATE_RE.fullmatch(v):
+            return {"ok": False, "error": "bad_request", "message": "날짜는 YYYY-MM-DD"}
+    try:
+        ds, de, dw = [date.fromisoformat(v) if v else None for v in (start, end, week)]
+    except ValueError:
+        return {"ok": False, "error": "bad_request", "message": "없는 날짜"}
+    if bool(ds) != bool(de):
+        return {"ok": False, "error": "bad_request", "message": "start 와 end 는 함께 준다"}
+    if ds and ds > de:
+        return {"ok": False, "error": "bad_request", "message": "start 가 end 보다 늦다"}
+    bounds, err = _api("/api/sector-leaders/bounds", timeout=15)
+    if err:
+        return err
+    oldest, newest = (bounds or {}).get("oldest"), (bounds or {}).get("newest")
+    if not oldest or not newest:
+        return {"ok": False, "error": "no_data", "message": "주도섹터 캐시가 없습니다"}
+    out_of_range = {"ok": False, "error": "out_of_range", "message": f"자료 범위는 {oldest} ~ {newest}", "bounds": bounds}
+    if ds:
+        p_start, p_end, week_start = ds.isoformat(), de.isoformat(), None
+        if p_end > newest:
+            return out_of_range
+    else:
+        if dw:
+            monday = dw - timedelta(days=dw.weekday())
+        else:
+            nd = date.fromisoformat(newest)
+            monday = nd - timedelta(days=(nd.weekday() - 4) % 7) - timedelta(days=4)
+        p_start, p_end, week_start = monday.isoformat(), (monday + timedelta(days=4)).isoformat(), monday.isoformat()
+    sl, err = _api("/api/sector-leaders", timeout=30)
+    if err:
+        return err
+    kr, us = (sl or {}).get("kr") or {}, (sl or {}).get("us") or {}
+    kr_bench = ((((kr.get("sector_modes") or {}).get("etf") or {}).get("series") or {}).get("_benchmark") or {})
+    idx = kr.get("index_series") or {}
+    kr_dates = [d for d in (kr_bench.get("dates") or idx.get("dates") or []) if oldest <= d <= newest]
+    us_dates = [d for d in (((us.get("series") or {}).get("_benchmark") or {}).get("dates") or []) if oldest <= d <= newest]
+    kp, up = _period_days(kr_dates, p_start, p_end), _period_days(us_dates, p_start, p_end)
+    if not kp or not up:
+        return out_of_range
+    partial = week_start is not None and p_end > newest
+    calls = {}
+    for b, e in (kp[:2], up[:2]):
+        if (b, e) not in calls:
+            d, err = _api("/api/sector-leaders/custom", {"start": b, "end": e, "mode": "etf"}, timeout=30)
+            if err:
+                if d and d.get("bounds"):
+                    err["bounds"] = d["bounds"]
+                return err
+            calls[(b, e)] = d
+    kd, ud = calls[kp[:2]], calls[up[:2]]
+    kr_rows_src = (kd.get("kr") or {}).get("wics_sectors") or []
+    us_rows_src = (ud.get("us") or {}).get("sectors") or []
+    kospi = next((r.get("benchmark_return") for r in kr_rows_src if r.get("benchmark_return") is not None), None)
+    sp500 = next((r.get("benchmark_return") for r in us_rows_src if r.get("benchmark_return") is not None), None)
+    kq = dict(zip(idx.get("dates") or [], idx.get("kosdaq") or []))
+    kq0, kq1 = kq.get(kp[0]), kq.get(kp[1])
+    kosdaq = _r2((kq1 / kq0 - 1) * 100) if kq0 and kq1 is not None else None
+    kr_rows = [{"name": r.get("name"), "code": r.get("code"), "return": _r2(r.get("sector_return")),
+                "excess": _r2(r["sector_return"] - kospi) if r.get("sector_return") is not None and kospi is not None else None,
+                "mapped_us": r.get("mapped_us"), "mapped_us_approx": bool(r.get("mapped_us_approx"))} for r in kr_rows_src]
+    us_rows = [{"ticker": r.get("ticker"), "name": r.get("name"), "return": _r2(r.get("sector_return")),
+                "excess": _r2(r["sector_return"] - sp500) if r.get("sector_return") is not None and sp500 is not None else None,
+                "mapped_kr": r.get("mapped_kr") or []} for r in us_rows_src]
+    return {"ok": True, "week_start": week_start, "period": {"start": p_start, "end": p_end}, "partial": partial,
+            "kr": {"base_date": kp[0], "end_date": kp[1], "trading_days": kp[2], "kospi_return": _r2(kospi),
+                   "kosdaq_return": kosdaq, "sectors": _ranked(kr_rows)},
+            "us": {"base_date": up[0], "end_date": up[1], "trading_days": up[2], "sp500_return": _r2(sp500),
+                   "sectors": _ranked(us_rows)}}
+
+
+@mcp.tool
+def get_sector_returns(week: str = "", start: str = "", end: str = "") -> dict:
+    """주간 복기 채점용 섹터 수익률 조회(그 주에 어느 섹터가 올랐나). 한국 섹터·코스피·코스닥, 미국 섹터 ETF·S&P500 의 기간 수익률(%, 소수 둘째 자리)과 순위.
+    week 는 그 주의 아무 날짜(YYYY-MM-DD)나 되며 그 주 월~금을 계산한다. start·end 를 둘 다 주면 임의 기간이고 week 는 무시한다. 아무것도 안 주면 자료가 있는 가장 최근에 끝난 주.
+    수익률은 기간 첫날 직전 거래일 종가 대비라 월요일(또는 start 날) 등락이 포함된다. 한국·미국은 각자의 거래일로 출발점(base_date)과 끝(end_date)을 잡는다.
+    주가 아직 끝나지 않았으면 자료가 있는 날까지 계산하고 partial=true. 자료 범위 밖이면 out_of_range 와 가능한 범위, 날짜 형식이 틀리면 bad_request.
+    한국 섹터는 ETF 구성 종목 기준 35개이며 현재 구성을 과거에 그대로 적용한 값이다. excess 는 코스피(미국은 S&P500) 대비 초과수익. 주도섹터 탭의 저장본으로 계산하며 새로 수집하지 않는다."""
+    require_allowed_email()
+    out = _sector_returns(week, start, end)
+    if out.get("ok"):
+        log.info("get_sector_returns week_start=%s kr=%s~%s us=%s~%s partial=%s", out["week_start"], out["kr"]["base_date"],
+                 out["kr"]["end_date"], out["us"]["base_date"], out["us"]["end_date"], out["partial"])
+    else:
+        log.info("get_sector_returns error=%s week=%s start=%s end=%s", out.get("error"), (week or "")[:10], (start or "")[:10], (end or "")[:10])
+    return out
+
+
 @mcp.tool
 def get_youtube_transcript(url: str, offset: int = 0) -> dict:
     """유튜브 영상의 자막(스크립트) 본문. 문단 앞 [mm:ss] 는 영상 시각. 긴 영상은 next_offset 이 null 이 될 때까지 이어 읽을 것(결론은 끝부분에 있는 경우가 많다). 자막이 없는 영상은 no_transcript."""
