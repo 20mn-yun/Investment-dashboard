@@ -1553,7 +1553,9 @@
         #tab-rtrack .rt-up { color: var(--up); }
         #tab-rtrack .rt-down { color: var(--accent); }
         #tab-rtrack .rt-dim { color: var(--text-dim); font-size: var(--fs-sm); }
-        #tab-rtrack .rt-tag { display: inline-block; font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: 4px; color: var(--text-muted); background: var(--bg-card); white-space: nowrap; }
+        #tab-rtrack .rt-tag { display: inline-block; font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-right: 4px; color: var(--text-muted); background: var(--bg-card); white-space: nowrap; }
+        #tab-rtrack .rt-table, #tab-rtrack table.rt-mini { font-variant-numeric: tabular-nums; }
+        #tab-rtrack .rt-amt { display: inline-block; text-align: right; font-variant-numeric: tabular-nums; }
         #tab-rtrack .rt-tag.warn { color: var(--up); border-color: var(--up); }
         #tab-rtrack .rt-tag.ok { color: var(--green); border-color: var(--green); }
         #tab-rtrack .rt-none { color: var(--text-dim); }
@@ -3532,15 +3534,15 @@
     function rtMinCell(m, basis) {
         if (!m) return '<span class="rt-none">-</span>';
         const g = basis.status === 'ok' ? rtGrade(m.level) : '';
-        return `${g}${rtEok(m.price)}${m.count_at_min > 1 ? ` <span class="rt-dim">${m.count_at_min}건</span>` : ''}${rtTags(m)}`;
+        return `${rtTags(m)}${m.count_at_min > 1 ? `<span class="rt-dim">${m.count_at_min}건</span> ` : ''}${g}<span class="rt-amt">${rtEok(m.price)}</span>`;
     }
     function rtAvgCell(a) {
         if (!a || a.status !== 'ok') return '<span class="rt-none">거래 부족</span>';
-        return `${rtEok(a.avg)} <span class="rt-dim">(${a.count}건)</span>`;
+        return `<span class="rt-dim">(${a.count}건)</span> <span class="rt-amt">${rtEok(a.avg)}</span>`;
     }
     function rtTradeCell(t, withReg) {
         if (!t) return '<span class="rt-none">-</span>';
-        return `${rtEok(t.amount)} <span class="rt-dim">(${rtYm(t.date)})</span>${withReg ? rtReg(t.registered) : ''}`;
+        return `${withReg ? rtReg(t.registered) : ''}<span class="rt-dim">(${rtYm(t.date)})</span> <span class="rt-amt">${rtEok(t.amount)}</span>`;
     }
     async function rtLoad(refresh) {
         const body = document.getElementById('rt-body');
@@ -3579,10 +3581,11 @@
         const rows = d.rows.map((r, i) => {
             const id = r.key + '|' + r.label, b = r.basis, l = r.listings, pm = r.period_max, open = !!rtOpenRows[id];
             const basis = b.status === 'ok'
-                ? `${rtEok(b.avg)} <span class="rt-dim">(${b.count}건·${b.window_days}일)</span>`
+                ? `<span class="rt-dim">(${b.count}건·${b.window_days}일)</span> <span class="rt-amt">${rtEok(b.avg)}</span>`
                 : `<span class="rt-none">기준 없음${b.reason ? ' (' + mvEsc(b.reason) + ')' : ''}</span>`;
-            const cnt = `${l.count_tenant} / ${l.count_normal}${l.count_check ? ` <span class="rt-tag warn" title="${RT_CHECK}">확인 필요 ${l.count_check}</span>` : ''}` +
-                (l.count_filtered ? ` <span class="rt-dim" title="필터(최저 층·제외 동)로 뺀 매물">제외 ${l.count_filtered}</span>` : '');
+            const cnt = (l.count_check ? `<span class="rt-tag warn" title="${RT_CHECK}">확인 필요 ${l.count_check}</span>` : '') +
+                (l.count_filtered ? `<span class="rt-dim" title="필터(최저 층·제외 동)로 뺀 매물">제외 ${l.count_filtered}</span> ` : '') +
+                `<span class="rt-amt">${l.count_tenant} / ${l.count_normal}</span>`;
             const tr = `<tr class="rt-row${open ? ' open' : ''}" data-i="${i}" onclick="rtToggle(${i})">` +
                 `<td class="rt-s1 rt-key">${mvEsc(r.name)}</td><td class="rt-s2">${mvEsc(r.area_name)}</td>` +
                 `<td>${basis}</td><td>${b.status === 'ok' ? rtEok(b.d10) : '-'}</td><td>${b.status === 'ok' ? rtEok(b.d15) : '-'}</td>` +
@@ -3590,7 +3593,7 @@
                 `<td>${pm ? rtTradeCell(pm, true) : '<span class="rt-none">-</span>'}</td><td>${pm ? rtEok(pm.d10) : '-'}</td><td>${pm ? rtEok(pm.d15) : '-'}</td><td>${rtPct(pm ? pm.pct : null)}</td>` +
                 `<td>${rtTradeCell(r.all_time.max, false)}</td><td>${rtAvgCell(r.all_time.avg)}</td>` +
                 `<td>${rtTradeCell(r.prev_peak.max, false)}</td><td>${rtPct(r.prev_peak.pct)}</td><td>${rtAvgCell(r.prev_peak.avg)}</td><td>${rtPct(r.prev_peak.pct_avg)}</td>` +
-                `<td>${r.recent ? `${rtEok(r.recent.amount)} <span class="rt-dim">(${rtYmd(r.recent.date)})</span>` : '-'}</td>` +
+                `<td>${r.recent ? `<span class="rt-dim">(${rtYmd(r.recent.date)})</span> <span class="rt-amt">${rtEok(r.recent.amount)}</span>` : '-'}</td>` +
                 `<td>${rtTime(r.trades_fetched_at)}</td><td>${rtTime(r.listings_collected_at)}</td></tr>`;
             return tr + (open ? rtDetailRow(r) : '');
         }).join('');
@@ -3614,7 +3617,7 @@
         const ls = r.detail.listings || [];
         const lt = ls.length ? `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>등급</th><th>호가</th><th>동</th><th>층</th><th>향</th><th>고점 평균가 대비</th><th>구분</th><th>저층</th><th>최초 등록<br>(묶음 기준)</th><th>중개</th><th>매물</th></tr></thead><tbody>` +
             ls.map(x => `<tr class="${x.passes_filters ? '' : 'rt-filtered'}"><td>${r.basis.status === 'ok' ? rtGrade(x.level) : ''}</td>` +
-                `<td>${rtEok(x.price)}${x.price_max && x.price_max !== x.price ? ` <span class="rt-dim">~${rtEok(x.price_max)}</span>` : ''}</td>` +
+                `<td>${x.price_max && x.price_max !== x.price ? `<span class="rt-dim">최고 ${rtEok(x.price_max)}</span> ` : ''}<span class="rt-amt">${rtEok(x.price)}</span></td>` +
                 `<td>${mvEsc(x.dong || '-')}</td><td>${mvEsc(x.floor != null ? x.floor + '/' + (x.total_floor || '') : (x.floor_text || '-'))}</td><td>${mvEsc(rtDir(x.direction))}</td>` +
                 `<td>${rtPct(x.pct_avg)}</td>` +
                 `<td class="l">${x.tenant ? (x.check ? `세 낀 <span class="rt-tag warn">${RT_CHECK}</span>` : '세 낀') : '일반'}${x.passes_filters ? '' : ' <span class="rt-tag">필터 제외</span>'}</td>` +
