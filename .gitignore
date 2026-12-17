@@ -100,3 +100,6 @@ cache/earnings_extract/
 
 # 부동산 매물 추적 개인설정 (후보 단지 목록, public repo: 절대 커밋 금지). 본보기는 realestate_config.example.json
 realestate_config.json
+
+# 부동산 매물 수집 전용 가상환경 (playwright). 만드는 법은 docs/RESTORE.md
+.venv-realestate/

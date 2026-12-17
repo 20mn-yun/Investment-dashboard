@@ -8,6 +8,12 @@
 - 저장소: `~/investment_dashboard` (git clone)
 - 파이썬: `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3` (launchd plist 들이 이 경로를 씀)
 - 패키지: `python3 -m pip install -r requirements.txt`
+- 부동산 매물 수집용 별도 가상환경 `.venv-realestate`(git 제외, playwright 만 설치. 브라우저는 내려받지 않고 설치된 Google Chrome 을 씀):
+  ```
+  /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 -m venv .venv-realestate
+  .venv-realestate/bin/python -m pip install -r requirements-realestate.txt
+  ```
+  `playwright install` 은 실행하지 않는다. Google Chrome 이 /Applications 에 설치돼 있어야 한다.
 
 ## 2. `.env` (저장소 루트, git 제외)
 
@@ -47,7 +53,7 @@
 | `stock_notes/` | 종목별 "나의 판단" 원본 |
 | `portfolio_config.json`, `portfolio-sync-key.json` | 포트폴리오 동기화 설정·서비스 계정 키 (개발 중단 모듈) |
 
-다시 만들어지는 것(옮기지 않아도 됨): `cache/` 대부분, `logs/`, `dart_corp_codes.json`·`dart_corp_map.json`·`dart_industry_*` 캐시, `tickers/*.json`.
+다시 만들어지는 것(옮기지 않아도 됨): `.venv-realestate/`(1번의 명령으로 다시 만듦), `cache/` 대부분(단, `cache/realestate.db` 는 실거래 백필에 API 호출이 많이 들고 매물 알림 이력이 들어 있으니 옮기는 편이 낫다), `logs/`, `dart_corp_codes.json`·`dart_corp_map.json`·`dart_industry_*` 캐시, `tickers/*.json`.
 
 ## 4. 로그인이 필요한 도구
 
