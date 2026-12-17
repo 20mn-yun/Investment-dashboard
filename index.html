@@ -2423,7 +2423,12 @@
         <div class="weight-slider-status" id="weight-status">상대강도 50% · 거래대금 50%</div>
         <div class="sector-grid">
             <div>
-                <div class="sector-panel-title">🇰🇷 한국 (WICS 업종)</div>
+                <div class="sector-panel-title">🇰🇷 한국 (ETF 구성 종목 기준 섹터)</div>
+                <div id="kr-sector-mode" style="display:none;gap:6px;flex-wrap:wrap;margin:4px 0 8px;">
+                    <button class="period-btn" data-mode="etf" onclick="setKrSectorMode('etf')">ETF 비중</button>
+                    <button class="period-btn" data-mode="cap" onclick="setKrSectorMode('cap')">실제 시총</button>
+                    <button class="period-btn" data-mode="capped" onclick="setKrSectorMode('capped')">상한 시총(25%)</button>
+                </div>
                 <div class="data-table" id="sector-container-kr"></div>
             </div>
             <div>
@@ -4433,6 +4438,78 @@
         });
     }
 
+    function alignOnOrBefore(srcDates, srcVals, targetDates) {
+        if (!srcDates || !srcVals) return targetDates.map(() => null);
+        const pairs = srcDates.map((d, i) => [d, srcVals[i]])
+            .filter(p => p[1] !== null && p[1] !== undefined && !isNaN(p[1]))
+            .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+        const out = [];
+        let j = 0, last = null;
+        for (const d of targetDates) {
+            while (j < pairs.length && pairs[j][0] <= d) { last = pairs[j][1]; j++; }
+            out.push(last);
+        }
+        return out;
+    }
+
+    function rebase100(arr) {
+        const first = arr.find(v => v !== null && v !== undefined && !isNaN(v) && v !== 0);
+        if (!first) return arr;
+        return arr.map(v => (v === null || v === undefined || isNaN(v)) ? null : (v / first) * 100);
+    }
+
+    function krChartDates(dates) {
+        if (sectorCustomMode && sectorCustomStart && sectorCustomEnd) {
+            return dates.filter(d => d >= sectorCustomStart && d <= sectorCustomEnd);
+        }
+        const n = (PERIOD_DAYS[currentPeriod] || 63) + 1;
+        return dates.slice(Math.max(0, dates.length - n));
+    }
+
+    function renderKrSectorChart(canvas, sectorName, sectorKey, usTicker) {
+        if (activeChartInstance) { activeChartInstance.destroy(); activeChartInstance = null; }
+        const ser = krSectorSeries();
+        const allDates = (ser._benchmark || {}).dates || [];
+        const secRaw = (ser[sectorKey] || {}).values || [];
+        const secIndex = secRaw.map(v => (v === null || v === undefined || isNaN(v)) ? null : 100 * (1 + v / 100));
+        const dates = krChartDates(allDates);
+        const ix = (leadersData.kr || {}).index_series || {};
+        const us = (leadersData.us || {}).series || {};
+        const usData = usTicker ? us[usTicker] : null;
+        const usDates = usData ? ((usData.dates && usData.dates.length) ? usData.dates : ((us._benchmark || {}).dates || [])) : [];
+        const datasets = [
+            { label: sectorName, data: rebase100(alignOnOrBefore(allDates, secIndex, dates)), borderColor: '#cf222e', borderWidth: 3, tension: 0.1, pointRadius: 0 },
+            { label: '코스피', data: rebase100(alignOnOrBefore(ix.dates, ix.kospi, dates)), borderColor: '#1f3a93', borderWidth: 1.2, tension: 0.1, pointRadius: 0 },
+            { label: '코스닥', data: rebase100(alignOnOrBefore(ix.dates, ix.kosdaq, dates)), borderColor: '#1a7f37', borderWidth: 1.2, tension: 0.1, pointRadius: 0 },
+        ];
+        if (usData && usData.values && usData.values.length) {
+            datasets.push({ label: usTicker, data: rebase100(alignOnOrBefore(usDates, usData.values, dates)), borderColor: '#8c959f', borderWidth: 1.5, tension: 0.1, pointRadius: 0, borderDash: [5, 3] });
+        }
+        activeChartInstance = new Chart(canvas, {
+            type: 'line',
+            data: { labels: dates, datasets },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { labels: { color: '#1f2937', font: fzf(11, canvas) } },
+                    tooltip: { mode: 'index', intersect: false, callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y == null ? '—' : c.parsed.y.toFixed(1)}` } }
+                },
+                scales: {
+                    x: { ticks: { color: '#6b7280', maxTicksLimit: 6, font: fzf(10, canvas) }, grid: { color: 'rgba(48,54,61,0.5)' } },
+                    y: { ticks: { color: '#6b7280', font: fzf(10, canvas) }, grid: { color: 'rgba(48,54,61,0.5)' } }
+                }
+            }
+        });
+    }
+
+    function reopenKrChart(chartKey) {
+        if (!chartKey || !chartKey.startsWith('kr:')) return;
+        const code = chartKey.slice(3);
+        const tr = [...document.querySelectorAll('#sector-container-kr tbody tr')].find(t => t.dataset.key === code);
+        if (tr) toggleSectorChart('kr', tr.dataset.key, tr.dataset.mapped, tr);
+    }
+
     async function loadLeadersData() {
         try {
             const res = await fetch(API_BASE + '/api/sector-leaders');
@@ -4444,7 +4521,51 @@
         }
     }
 
+    let krSectorMode = (() => {
+        try { const m = localStorage.getItem('krSectorMode'); return ['etf', 'cap', 'capped'].includes(m) ? m : null; } catch (e) { return null; }
+    })();
+
+    function krSectorModeEff() {
+        const kr = (leadersData && leadersData.kr) || {};
+        if (!kr.sector_modes) return null;
+        return (krSectorMode && kr.sector_modes[krSectorMode]) ? krSectorMode : (kr.sector_default_mode || 'etf');
+    }
+
+    function krSectorSource() {
+        const kr = (leadersData && leadersData.kr) || {};
+        const mode = krSectorModeEff();
+        if (currentPeriod === 'custom' || !mode) return kr.wics_sectors || {};
+        return kr.sector_modes[mode] || kr.wics_sectors || {};
+    }
+
+    function krSectorSeries() {
+        const kr = (leadersData && leadersData.kr) || {};
+        const mode = krSectorModeEff();
+        if (mode && kr.sector_modes[mode] && kr.sector_modes[mode].series) return kr.sector_modes[mode].series;
+        return (kr.wics_sectors || {}).series || kr.series || {};
+    }
+
+    function syncKrModeButtons() {
+        const box = document.getElementById('kr-sector-mode');
+        const mode = krSectorModeEff();
+        box.style.display = mode ? 'flex' : 'none';
+        box.querySelectorAll('.period-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    }
+
+    async function setKrSectorMode(mode) {
+        const openKey = activeChartRow ? activeChartRow.dataset.chartKey : null;
+        krSectorMode = mode;
+        try { localStorage.setItem('krSectorMode', mode); } catch (e) {}
+        syncKrModeButtons();
+        if (sectorCustomMode) { await applySecCustomPeriod(); reopenKrChart(openKey); return; }
+        closeSectorChart();
+        renderSectorTable('kr');
+        renderSectorTable('us');
+        reopenKrChart(openKey);
+    }
+
     function reRenderAllTables() {
+        syncKrModeButtons();
         renderSectorTable('kr');
         renderSectorTable('us');
         renderMappedTable('theme-table',
@@ -4485,9 +4606,13 @@
             const usTicker = row.mapped_us;
             if (!usTicker) return null;
             const usRows = leadersData.us[currentPeriod] || [];
-            return usRows.find(r => r.ticker === usTicker) || null;
+            const legacy = usRows.find(r => r.ticker === usTicker);
+            if (legacy) return legacy;
+            const etfRows = ((leadersData.us || {}).wics_sectors || {})[currentPeriod] || [];
+            const etfRow = etfRows.find(r => r.etf === usTicker);
+            return etfRow ? Object.assign({}, etfRow, { ticker: etfRow.etf }) : null;
         }
-        const wicsRows = ((leadersData.kr || {}).wics_sectors || {})[currentPeriod] || [];
+        const wicsRows = krSectorSource()[currentPeriod] || [];
         const wicsMatch = wicsRows.find(r => r.mapped_us === row.ticker);
         if (wicsMatch) return wicsMatch;
         const krNames = row.mapped_kr || [];
@@ -4528,7 +4653,7 @@
         closeSectorChart();
         if (wasKey === region + ':' + sectorKey) return;
 
-        const krSeries = ((leadersData.kr || {}).wics_sectors || {}).series || (leadersData.kr || {}).series || {};
+        const krSeries = krSectorSeries();
         const usSeries = (leadersData.us || {}).series || {};
         const mySeries = region === 'kr' ? krSeries : usSeries;
         const otherSeries = region === 'kr' ? usSeries : krSeries;
@@ -4549,11 +4674,22 @@
         container.className = 'chart-container';
         const canvas = document.createElement('canvas');
         container.appendChild(canvas);
+        if (region === 'kr') {
+            const note = document.createElement('div');
+            note.style.cssText = 'font-size:var(--fs-xs);color:var(--text-muted);margin:2px 0 4px;';
+            note.textContent = '기간 첫날을 100으로 맞춘 지수. 섹터, 코스피, 코스닥, 짝지은 미국 ETF 비교.';
+            chartTd.appendChild(note);
+        }
         chartTd.appendChild(container);
         chartTr.appendChild(chartTd);
         trElement.after(chartTr);
         trElement.classList.add('chart-active');
         activeChartRow = chartTr;
+        if (region === 'kr') {
+            appendKrMembers(chartTd, sectorKey);
+            renderKrSectorChart(canvas, trElement.dataset.name || sectorKey, sectorKey, mappedKey);
+            return;
+        }
 
         const myLabel = region === 'kr' ? (trElement.dataset.name || sectorKey) : (US_SECTORS_KR[sectorKey] || sectorKey);
         const otherLabel = otherData
@@ -4591,6 +4727,27 @@
             const label = region === 'kr' ? (US_SECTORS_KR[mappedKey] || mappedKey) : (trElement.dataset.name || mappedKey);
             renderSeriesChart(canvas, label, otherVals, '', otherVals, otherDates);
         }
+    }
+
+    function appendKrMembers(td, sectorKey) {
+        const members = ((leadersData.kr || {}).sector_members || {})[sectorKey];
+        if (!members || !members.length) return;
+        const mode = krSectorModeEff() || 'etf';
+        const w = m => ((m.weights || {})[mode] != null ? m.weights[mode] : (m.weight || 0));
+        const rows = members.slice().sort((a, b) => w(b) - w(a));
+        const custom = currentPeriod === 'custom';
+        let html = '<table class="sector-table" style="margin-top:8px;"><thead><tr><th>구성 종목</th><th>비중</th><th>수익률</th></tr></thead><tbody>';
+        for (const m of rows) {
+            const ret = custom ? '' : formatPct((m.returns || {})[currentPeriod]);
+            html += `<tr class="kr-member" data-code="${svEsc(m.code)}" data-name="${svEsc(m.name)}" style="cursor:pointer;"><td>${svEsc(m.name)}</td><td>${(w(m) * 100).toFixed(1)}%</td><td>${ret}</td></tr>`;
+        }
+        const box = document.createElement('div');
+        box.innerHTML = html + '</tbody></table>';
+        box.querySelectorAll('tr.kr-member').forEach(tr => tr.addEventListener('click', function(ev) {
+            ev.stopPropagation();
+            goStockView('KR', this.dataset.code, this.dataset.name);
+        }));
+        td.appendChild(box);
     }
 
     function toggleMappedChart(groupKey, krName, usTicker, trElement) {
@@ -4667,7 +4824,7 @@
 
     function renderSectorTable(region) {
         closeSectorChart();
-        const source = region === 'kr' ? ((leadersData.kr || {}).wics_sectors || {}) : (leadersData[region] || {});
+        const source = region === 'kr' ? krSectorSource() : (leadersData[region] || {});
         const rows = sortItems(source[currentPeriod] || []);
         const container = document.getElementById('sector-container-' + region);
         let html = '<table class="sector-table">' + sectorTheadHtml(region) + '<tbody>';
@@ -4824,7 +4981,7 @@
         const label = document.getElementById('sec-custom-label');
         label.textContent = '로딩 중...';
         try {
-            const res = await fetch(API_BASE + `/api/sector-leaders/custom?start=${startVal}&end=${endVal}`);
+            const res = await fetch(API_BASE + `/api/sector-leaders/custom?start=${startVal}&end=${endVal}&mode=${krSectorModeEff() || 'etf'}`);
             const data = await res.json();
             if (data.error) { label.textContent = ''; return alert(data.error); }
             leadersData.kr.wics_sectors = leadersData.kr.wics_sectors || {};
@@ -4836,6 +4993,8 @@
             leadersData.kr.themes['custom'] = data.kr.themes;
             leadersData.kr.sizes['custom'] = data.kr.sizes;
             leadersData.us['custom'] = data.us.sectors;
+            leadersData.us.wics_sectors = leadersData.us.wics_sectors || {};
+            leadersData.us.wics_sectors['custom'] = data.us.wics_sectors;
             leadersData.us.themes['custom'] = data.us.themes;
             leadersData.us.sizes['custom'] = data.us.sizes;
             sectorCustomMode = true;
@@ -6096,7 +6255,7 @@
                 });
             });
             const allItems = Object.values(stockData.kr_stocks || {}).flat();
-            const sectors = [...new Set(allItems.map(it => it.wics_mcls_nm).filter(Boolean))].sort();
+            const sectors = [...new Set(allItems.flatMap(it => (it.etf_sectors && it.etf_sectors.length) ? it.etf_sectors : (it.wics_mcls_nm ? [it.wics_mcls_nm] : [])))].sort();
             const themes = [...new Set(allItems.flatMap(it => it.themes || []))].sort();
             const secSel = document.getElementById('stk-sector-filter');
             sectors.forEach(s => { const o = document.createElement('option'); o.value = s; o.textContent = s; secSel.appendChild(o); });
@@ -6239,7 +6398,7 @@
         const secFilter = document.getElementById('stk-sector-filter').value;
         const themeFilter = document.getElementById('stk-theme-filter').value;
         const filtered = allItems.filter(it => {
-            if (secFilter && it.wics_mcls_nm !== secFilter) return false;
+            if (secFilter && !((it.etf_sectors && it.etf_sectors.length) ? it.etf_sectors.includes(secFilter) : it.wics_mcls_nm === secFilter)) return false;
             if (themeFilter && !(it.themes || []).includes(themeFilter)) return false;
             return true;
         });
@@ -6303,7 +6462,7 @@
             const retPct = it.stock_return != null ? it.stock_return : 0;
             html += `<tr onclick="openChart('${sym}','${it.name}',${retPct})">
                 <td>${it.name}<span class="stk-market">${it.market === 'KOSDAQ' ? 'Q' : ''}</span></td>
-                <td>${it.wics_mcls_nm || '—'}</td>
+                <td>${(it.etf_sectors && it.etf_sectors.length) ? it.etf_sectors.join(', ') : (it.wics_mcls_nm || '—')}</td>
                 <td>${stkFmtPct(it.stock_return)}</td>
                 <td>${stkFmtPct(it.rs_market)}</td>
                 <td>${stkFmtPct(it.rs_sector)}</td>

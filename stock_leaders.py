@@ -618,6 +618,54 @@ def load_stock_sector_mapping():
 
 
 STOCK_LEADERS_PATH = Path("cache/stock_leaders.json")
+ETF_SECTORS_PATH = Path("cache/etf_sectors.json")
+
+
+def load_etf_sector_map():
+    """cache/etf_sectors.json 의 구성 종목으로 {종목코드: [소속 섹터 표시 이름]} 을 만든다. 없으면 빈 dict."""
+    if not ETF_SECTORS_PATH.exists():
+        return {}
+    try:
+        with open(ETF_SECTORS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    names = {}
+    for rows in (data.get("kr_wics") or {}).values():
+        for r in rows:
+            names[r["code"]] = r["name"]
+    out = {}
+    for sec_code, members in (data.get("members") or {}).items():
+        nm = names.get(sec_code)
+        if not nm:
+            continue
+        for m in members:
+            lst = out.setdefault(m["code"], [])
+            if nm not in lst:
+                lst.append(nm)
+    return out
+
+
+def attach_etf_sectors():
+    """기존 cache/stock_leaders.json 의 종목 항목에 etf_sectors 만 넣어 다시 저장한다(주가 다시 받지 않음)."""
+    if not STOCK_LEADERS_PATH.exists():
+        print("[ETF섹터] stock_leaders.json 없음, 건너뜀")
+        return 0
+    with open(STOCK_LEADERS_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    etf_map = load_etf_sector_map()
+    n = 0
+    for rows in (data.get("kr_stocks") or {}).values():
+        for r in rows:
+            r["etf_sectors"] = etf_map.get(r.get("ticker"), [])
+            n += 1
+    tmp = STOCK_LEADERS_PATH.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    tmp.replace(STOCK_LEADERS_PATH)
+    _custom_cache.clear()
+    print(f"[ETF섹터] 주도주 캐시 etf_sectors 넣음: {n}항목, 소속 있는 종목 {len(etf_map)}개")
+    return n
 STOCK_PERIODS = {"1w": 5, "1m": 21, "3m": 63, "6m": 126, "1y": 252}
 
 
@@ -852,6 +900,7 @@ def compute_stock_leaders():
     print("[1/5] Loading stock-sector mapping...")
     mapping = load_stock_sector_mapping()
     print(f"  {len(mapping)} stocks mapped")
+    etf_map = load_etf_sector_map()
 
     print("[2/5] Fetching stock prices + volumes (KIS API 2y)...")
     t0 = time.time()
@@ -957,6 +1006,7 @@ def compute_stock_leaders():
                 "wics_mcls_cd": wics_cd,
                 "wics_mcls_nm": wics_nm,
                 "wics_lcls_nm": lcls_nm,
+                "etf_sectors": etf_map.get(code, []),
                 "themes": themes,
                 "stock_return": stock_ret,
                 "rs_market": rs_market,
@@ -1017,6 +1067,7 @@ def compute_stock_leaders_custom(start_date, end_date):
     if first_period:
         for r in first_period[0]:
             base_rows_by_ticker[r["ticker"]] = r
+    etf_map = load_etf_sector_map()
 
     mapping = load_stock_sector_mapping()
     with open(TOP600_PATH, "r", encoding="utf-8") as f:
@@ -1120,6 +1171,7 @@ def compute_stock_leaders_custom(start_date, end_date):
             "wics_mcls_cd": wics_cd,
             "wics_mcls_nm": wics_nm,
             "wics_lcls_nm": lcls_nm,
+            "etf_sectors": etf_map.get(code, []),
             "themes": themes,
             "stock_return": stock_ret,
             "rs_market": rs_market,
@@ -1206,6 +1258,19 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[WICS] refresh failed, using existing cache: {e}")
         compute_stock_leaders()
+        try:
+            import etf_sectors
+            etf_sectors.run()
+        except Exception as e:
+            print(f"[ETF섹터] failed, existing results unaffected: {type(e).__name__}: {e}")
+        try:
+            attach_etf_sectors()
+            import sector_leaders
+            sector_leaders.refresh_kr_etf_sectors()
+        except Exception as e:
+            print(f"[ETF섹터] 캐시 반영 실패, 기존 결과 유지: {type(e).__name__}: {e}")
+    elif len(sys.argv) > 1 and sys.argv[1] == "etf-sectors":
+        attach_etf_sectors()
     elif len(sys.argv) > 1 and sys.argv[1] == "wics":
         r = build_wics_cache()
         print(f"WICS 매핑 저장: {len(r)} 종목")

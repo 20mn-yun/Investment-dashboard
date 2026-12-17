@@ -1,0 +1,396 @@
+{
+  "groups": [
+    {
+      "code": "semi",
+      "name": "반도체"
+    },
+    {
+      "code": "battery",
+      "name": "2차전지"
+    },
+    {
+      "code": "ship",
+      "name": "조선"
+    },
+    {
+      "code": "auto",
+      "name": "자동차"
+    },
+    {
+      "code": "industrial",
+      "name": "산업"
+    },
+    {
+      "code": "finance",
+      "name": "금융"
+    },
+    {
+      "code": "health",
+      "name": "헬스케어"
+    },
+    {
+      "code": "consumer",
+      "name": "소비·콘텐츠"
+    },
+    {
+      "code": "itsvc",
+      "name": "IT서비스"
+    },
+    {
+      "code": "wics",
+      "name": "기존 업종 분류"
+    }
+  ],
+  "sectors": [
+    {
+      "code": "E091160",
+      "name": "반도체",
+      "group_code": "semi",
+      "group": "반도체",
+      "source": "etf",
+      "etf_code": "091160",
+      "etf_name": "KODEX 반도체",
+      "wics_code": null
+    },
+    {
+      "code": "E475300",
+      "name": "반도체전공정",
+      "group_code": "semi",
+      "group": "반도체",
+      "source": "etf",
+      "etf_code": "475300",
+      "etf_name": "SOL 반도체전공정",
+      "wics_code": null
+    },
+    {
+      "code": "E475310",
+      "name": "반도체후공정",
+      "group_code": "semi",
+      "group": "반도체",
+      "source": "etf",
+      "etf_code": "475310",
+      "etf_name": "SOL 반도체후공정",
+      "wics_code": null
+    },
+    {
+      "code": "E305720",
+      "name": "2차전지",
+      "group_code": "battery",
+      "group": "2차전지",
+      "source": "etf",
+      "etf_code": "305720",
+      "etf_name": "KODEX 2차전지산업",
+      "wics_code": null
+    },
+    {
+      "code": "E455860",
+      "name": "2차전지소부장",
+      "group_code": "battery",
+      "group": "2차전지",
+      "source": "etf",
+      "etf_code": "455860",
+      "etf_name": "SOL 2차전지소부장Fn",
+      "wics_code": null
+    },
+    {
+      "code": "E0115D0",
+      "name": "조선",
+      "group_code": "ship",
+      "group": "조선",
+      "source": "etf",
+      "etf_code": "0115D0",
+      "etf_name": "KODEX 조선TOP10",
+      "wics_code": null
+    },
+    {
+      "code": "E0141S0",
+      "name": "조선기자재",
+      "group_code": "ship",
+      "group": "조선",
+      "source": "etf",
+      "etf_code": "0141S0",
+      "etf_name": "SOL 조선기자재",
+      "wics_code": null
+    },
+    {
+      "code": "E091180",
+      "name": "자동차",
+      "group_code": "auto",
+      "group": "자동차",
+      "source": "etf",
+      "etf_code": "091180",
+      "etf_name": "KODEX 자동차",
+      "wics_code": null
+    },
+    {
+      "code": "E464600",
+      "name": "자동차소부장",
+      "group_code": "auto",
+      "group": "자동차",
+      "source": "etf",
+      "etf_code": "464600",
+      "etf_name": "SOL 자동차소부장Fn",
+      "wics_code": null
+    },
+    {
+      "code": "E487240",
+      "name": "전력설비",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "487240",
+      "etf_name": "KODEX AI전력핵심설비",
+      "wics_code": null
+    },
+    {
+      "code": "E0080G0",
+      "name": "방산",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "0080G0",
+      "etf_name": "KODEX 방산TOP10",
+      "wics_code": null
+    },
+    {
+      "code": "E0098F0",
+      "name": "원자력",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "0098F0",
+      "etf_name": "KODEX 원자력SMR",
+      "wics_code": null
+    },
+    {
+      "code": "E0207G0",
+      "name": "우주항공",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "0207G0",
+      "etf_name": "SOL 우주항공밸류체인",
+      "wics_code": null
+    },
+    {
+      "code": "E0148J0",
+      "name": "로봇",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "0148J0",
+      "etf_name": "TIGER 코리아휴머노이드로봇산업",
+      "wics_code": null
+    },
+    {
+      "code": "E117700",
+      "name": "건설",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "117700",
+      "etf_name": "KODEX 건설",
+      "wics_code": null
+    },
+    {
+      "code": "E102960",
+      "name": "기계장비",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "102960",
+      "etf_name": "KODEX 기계장비",
+      "wics_code": null
+    },
+    {
+      "code": "E117680",
+      "name": "철강",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "117680",
+      "etf_name": "KODEX 철강",
+      "wics_code": null
+    },
+    {
+      "code": "E117460",
+      "name": "에너지화학",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "117460",
+      "etf_name": "KODEX 에너지화학",
+      "wics_code": null
+    },
+    {
+      "code": "E140710",
+      "name": "운송",
+      "group_code": "industrial",
+      "group": "산업",
+      "source": "etf",
+      "etf_code": "140710",
+      "etf_name": "KODEX 운송",
+      "wics_code": null
+    },
+    {
+      "code": "E091170",
+      "name": "은행",
+      "group_code": "finance",
+      "group": "금융",
+      "source": "etf",
+      "etf_code": "091170",
+      "etf_name": "KODEX 은행",
+      "wics_code": null
+    },
+    {
+      "code": "E102970",
+      "name": "증권",
+      "group_code": "finance",
+      "group": "금융",
+      "source": "etf",
+      "etf_code": "102970",
+      "etf_name": "KODEX 증권",
+      "wics_code": null
+    },
+    {
+      "code": "E140700",
+      "name": "보험",
+      "group_code": "finance",
+      "group": "금융",
+      "source": "etf",
+      "etf_code": "140700",
+      "etf_name": "KODEX 보험",
+      "wics_code": null
+    },
+    {
+      "code": "E476800",
+      "name": "리츠",
+      "group_code": "finance",
+      "group": "금융",
+      "source": "etf",
+      "etf_code": "476800",
+      "etf_name": "KODEX 한국부동산리츠인프라",
+      "wics_code": null
+    },
+    {
+      "code": "E244580",
+      "name": "바이오",
+      "group_code": "health",
+      "group": "헬스케어",
+      "source": "etf",
+      "etf_code": "244580",
+      "etf_name": "KODEX 바이오",
+      "wics_code": null
+    },
+    {
+      "code": "E266420",
+      "name": "헬스케어",
+      "group_code": "health",
+      "group": "헬스케어",
+      "source": "etf",
+      "etf_code": "266420",
+      "etf_name": "KODEX 헬스케어",
+      "wics_code": null
+    },
+    {
+      "code": "E464610",
+      "name": "의료기기",
+      "group_code": "health",
+      "group": "헬스케어",
+      "source": "etf",
+      "etf_code": "464610",
+      "etf_name": "SOL 의료기기소부장Fn",
+      "wics_code": null
+    },
+    {
+      "code": "E0008T0",
+      "name": "화장품",
+      "group_code": "consumer",
+      "group": "소비·콘텐츠",
+      "source": "etf",
+      "etf_code": "0008T0",
+      "etf_name": "SOL 화장품TOP3플러스",
+      "wics_code": null
+    },
+    {
+      "code": "E266410",
+      "name": "필수소비재",
+      "group_code": "consumer",
+      "group": "소비·콘텐츠",
+      "source": "etf",
+      "etf_code": "266410",
+      "etf_name": "KODEX 필수소비재",
+      "wics_code": null
+    },
+    {
+      "code": "E266390",
+      "name": "경기소비재",
+      "group_code": "consumer",
+      "group": "소비·콘텐츠",
+      "source": "etf",
+      "etf_code": "266390",
+      "etf_name": "KODEX 경기소비재",
+      "wics_code": null
+    },
+    {
+      "code": "E300950",
+      "name": "게임",
+      "group_code": "consumer",
+      "group": "소비·콘텐츠",
+      "source": "etf",
+      "etf_code": "300950",
+      "etf_name": "KODEX 게임산업",
+      "wics_code": null
+    },
+    {
+      "code": "E266360",
+      "name": "K콘텐츠",
+      "group_code": "consumer",
+      "group": "소비·콘텐츠",
+      "source": "etf",
+      "etf_code": "266360",
+      "etf_name": "KODEX K콘텐츠",
+      "wics_code": null
+    },
+    {
+      "code": "E0105D0",
+      "name": "소프트웨어",
+      "group_code": "itsvc",
+      "group": "IT서비스",
+      "source": "etf",
+      "etf_code": "0105D0",
+      "etf_name": "SOL 한국AI소프트웨어",
+      "wics_code": null
+    },
+    {
+      "code": "E365000",
+      "name": "인터넷",
+      "group_code": "itsvc",
+      "group": "IT서비스",
+      "source": "etf",
+      "etf_code": "365000",
+      "etf_name": "TIGER 인터넷TOP10",
+      "wics_code": null
+    },
+    {
+      "code": "WG5010",
+      "name": "통신서비스",
+      "group_code": "wics",
+      "group": "기존 업종 분류",
+      "source": "wics",
+      "etf_code": null,
+      "etf_name": null,
+      "wics_code": "G5010"
+    },
+    {
+      "code": "WG5510",
+      "name": "유틸리티",
+      "group_code": "wics",
+      "group": "기존 업종 분류",
+      "source": "wics",
+      "etf_code": null,
+      "etf_name": null,
+      "wics_code": "G5510"
+    }
+  ]
+}
