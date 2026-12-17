@@ -665,6 +665,20 @@
         .stk-filters select { background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; font-size: var(--fs-sm); }
         .stk-filter-count { font-size: var(--fs-xs); color: var(--text-muted); margin-left: auto; }
         .stk-table tbody tr { cursor: pointer; }
+        #stock-table-container { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        #stock-table-container .stk-th-seg { white-space: nowrap; }
+        #stock-table-container .stk-name { display: inline-block; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
+        #stock-table-container .stk-sec { display: flex; align-items: baseline; max-width: 10em; min-width: 0; }
+        #stock-table-container .stk-sec-name { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        #stock-table-container .stk-sec-wics { color: var(--text-dim); font-size: var(--fs-sm); font-weight: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        #stock-table-container .stk-sec-more { flex-shrink: 0; margin-left: 4px; padding: 0 3px; color: var(--text-dim); font-size: var(--fs-xs); cursor: pointer; border-radius: 3px; }
+        #stock-table-container .stk-sec-more:hover { background: var(--bg-panel); color: var(--text); }
+        #stock-table-container .stk-sec-all { display: none; max-width: 10em; white-space: normal; font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px; }
+        #stock-table-container td.open .stk-sec-all { display: block; }
+        #stock-table-container .stk-table th:first-child,
+        #stock-table-container .stk-table td:first-child { position: sticky; left: 0; z-index: 2; background: var(--bg-card); box-shadow: 2px 0 4px rgba(0,0,0,0.08); }
+        #stock-table-container .stk-table thead th:first-child { z-index: 3; background: var(--bg-card); }
+        #stock-table-container .stk-table tbody tr:hover td:first-child { background: linear-gradient(rgba(9,105,218,0.06), rgba(9,105,218,0.06)), var(--bg-card); }
         .drill-btn { background: none; border: 1px solid var(--border); color: var(--accent); border-radius: 3px; padding: 1px 6px; font-size: var(--fs-xs); cursor: pointer; white-space: nowrap; }
         .drill-btn:hover { background: var(--bg-panel); border-color: var(--accent); }
         #tab-valuation .val-table td, #tab-valuation .val-table th { font-size: var(--fs-sm); font-weight: normal; }
@@ -6392,6 +6406,32 @@
         return `<span class="${cls}">${fmtPct(v, 1)}</span>`;
     }
 
+    function stkEsc(v) {
+        return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function stkSectorCell(it) {
+        const secs = it.etf_sectors || [];
+        if (!secs.length) {
+            const w = it.wics_mcls_nm || '';
+            return w ? `<div class="stk-sec"><span class="stk-sec-wics" title="${stkEsc(w)}">${stkEsc(w)}</span></div>` : '<span class="sync-none">—</span>';
+        }
+        const primary = (it.primary_sector && secs.includes(it.primary_sector)) ? it.primary_sector : secs[0];
+        const ordered = [primary, ...secs.filter(n => n !== primary)];
+        const all = ordered.join(', ');
+        const more = ordered.length > 1
+            ? `<span class="stk-sec-more" title="${stkEsc(all)}" onclick="stkToggleSectors(event, this)">+${ordered.length - 1}</span>`
+            : '';
+        const list = ordered.length > 1 ? `<div class="stk-sec-all">${stkEsc(all)}</div>` : '';
+        return `<div class="stk-sec" title="${stkEsc(all)}"><b class="stk-sec-name">${stkEsc(primary)}</b>${more}</div>${list}`;
+    }
+
+    function stkToggleSectors(ev, el) {
+        ev.stopPropagation();
+        const td = el.closest('td');
+        if (td) td.classList.toggle('open');
+    }
+
     function renderStockTable() {
         if (!stockData) return;
         const allItems = (stockData.kr_stocks || {})[stkPeriod] || [];
@@ -6421,11 +6461,11 @@
             ['종목', '', ''],
             ['섹터', '', ''],
             ['수익률', 'stock_return', '선택 기간 동안의 절대 수익률'],
-            ['초과수익(시장)', 'rs_market', '= 종목 수익률 − KOSPI 종합지수 수익률. 양수면 시장보다 강함'],
-            ['초과수익(섹터)', 'rs_sector', '= 종목 수익률 − 소속 WICS 중분류 지수 수익률. 양수면 섹터 내 더 강함'],
-            ['거래대금 증가율', 'volume_change', '= 최근 N일 평균 거래대금 / 직전 N일 평균 − 1. N: 1W=5, 1M=21, 3M=63, 6M=126, 1Y=252'],
-            ['추정EPS\n(YoY/Fwd)', '', 'YoY = 최신연도/전년 EPS − 1. Fwd = 다음연도 추정/최신연도 EPS − 1. KIS 컨센서스 기준. —는 미커버 또는 적자'],
-            ['분기EPS\n(QoQ/YoY)', '', 'DART 분기보고서 기본주당이익 기준. QoQ = 직전 분기 대비, YoY = 전년 동기 대비. —는 보고서 미제출 또는 적자 전환'],
+            ['초과수익|(시장)', 'rs_market', '= 종목 수익률 − KOSPI 종합지수 수익률. 양수면 시장보다 강함'],
+            ['초과수익|(섹터)', 'rs_sector', '= 종목 수익률 − 대표 섹터 지수 수익률(ETF 구성 종목 기준, ETF 비중). 대표 섹터는 그 종목의 ETF 내 비중이 가장 큰 섹터. 소속 섹터가 없으면 빈칸'],
+            ['거래대금 |증가율', 'volume_change', '= 최근 N일 평균 거래대금 / 직전 N일 평균 − 1. N: 1W=5, 1M=21, 3M=63, 6M=126, 1Y=252'],
+            ['추정EPS|(YoY/Fwd)', '', 'YoY = 최신연도/전년 EPS − 1. Fwd = 다음연도 추정/최신연도 EPS − 1. KIS 컨센서스 기준. —는 미커버 또는 적자'],
+            ['분기EPS|(QoQ/YoY)', '', 'DART 분기보고서 기본주당이익 기준. QoQ = 직전 분기 대비, YoY = 전년 동기 대비. —는 보고서 미제출 또는 적자 전환'],
             ['평가점수', 'score', '초과수익·거래대금·EPS의 z-score 가중평균. 10점 만점 (5=평균, 10=최고, 0=최악). 실적 미커버 종목은 초과수익+거래대금으로 재분배'],
         ];
 
@@ -6433,10 +6473,12 @@
         for (const [label, key, tip] of cols) {
             const tipAttr = tip ? ` title="${tip}"` : '';
             const tipIcon = tip ? ' <span style="opacity:0.4;font-size:var(--fs-xs)">ⓘ</span>' : '';
-            if (!key) { html += `<th${tipAttr}>${label}${tipIcon}</th>`; continue; }
+            const arrow = (key && stkSortCol === key) ? (stkSortDir === 'desc' ? ' ▼' : ' ▲') : '';
+            const segs = label.split('|');
+            const labelHtml = segs.map((sg, i) => `<span class="stk-th-seg">${sg}${i === segs.length - 1 ? tipIcon + arrow : ''}</span>`).join('<wbr>');
+            if (!key) { html += `<th${tipAttr}>${labelHtml}</th>`; continue; }
             const active = stkSortCol === key ? ' sort-active' : '';
-            const arrow = stkSortCol === key ? (stkSortDir === 'desc' ? ' ▼' : ' ▲') : '';
-            html += `<th class="sortable${active}" data-stk-sort="${key}"${tipAttr}>${label}${tipIcon}${arrow}</th>`;
+            html += `<th class="sortable${active}" data-stk-sort="${key}"${tipAttr}>${labelHtml}</th>`;
         }
         html += '</tr></thead><tbody>';
 
@@ -6461,8 +6503,8 @@
             const sym = it.ticker + suffix;
             const retPct = it.stock_return != null ? it.stock_return : 0;
             html += `<tr onclick="openChart('${sym}','${it.name}',${retPct})">
-                <td>${it.name}<span class="stk-market">${it.market === 'KOSDAQ' ? 'Q' : ''}</span></td>
-                <td>${(it.etf_sectors && it.etf_sectors.length) ? it.etf_sectors.join(', ') : (it.wics_mcls_nm || '—')}</td>
+                <td title="${stkEsc(it.name)}"><span class="stk-name">${stkEsc(it.name)}</span><span class="stk-market">${it.market === 'KOSDAQ' ? 'Q' : ''}</span></td>
+                <td>${stkSectorCell(it)}</td>
                 <td>${stkFmtPct(it.stock_return)}</td>
                 <td>${stkFmtPct(it.rs_market)}</td>
                 <td>${stkFmtPct(it.rs_sector)}</td>

@@ -646,19 +646,123 @@ def load_etf_sector_map():
     return out
 
 
+ETF_SECTOR_CONFIG_PATH = Path("etf_sector_config.json")
+ETF_SECTOR_MEMBERS_PATH = Path("cache/etf_sector_members.json")
+ETF_SECTOR_Z_CAP = 5.0
+
+
+def load_etf_sector_info():
+    """새 섹터(기본 기준) 정보: 대표 섹터, 기간별 섹터 수익률, 누적수익률 series. cache/etf_sectors.json 이 없으면 None.
+
+    대표 섹터는 종목이 속한 ETF 기준 섹터 가운데 ETF 내 비중이 가장 큰 섹터, 같으면 설정 파일에 먼저 나오는 섹터다.
+    ETF 기준 섹터에 하나도 없고 WICS 기준 섹터에만 있으면 설정 파일에 먼저 나오는 WICS 기준 섹터다.
+    """
+    if not ETF_SECTORS_PATH.exists():
+        return None
+    try:
+        with open(ETF_SECTORS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        with open(ETF_SECTOR_CONFIG_PATH, "r", encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not data.get("kr_wics") or not data.get("members"):
+        return None
+    raw_w = {}
+    try:
+        with open(ETF_SECTOR_MEMBERS_PATH, "r", encoding="utf-8") as f:
+            for sec_code, entry in (json.load(f).get("sectors") or {}).items():
+                for m in entry.get("members") or []:
+                    if m.get("etf_weight") is not None:
+                        raw_w[(sec_code, m["code"])] = float(m["etf_weight"])
+    except (OSError, json.JSONDecodeError):
+        pass
+    names, order, source = {}, {}, {}
+    for i, sec in enumerate(config.get("sectors") or []):
+        names[sec["code"]] = sec["name"]
+        order[sec["code"]] = i
+        source[sec["code"]] = sec.get("source")
+    cands = {}
+    for sec_code, rows in data["members"].items():
+        if sec_code not in order:
+            continue
+        for r in rows:
+            if source[sec_code] == "etf":
+                w = raw_w.get((sec_code, r["code"]))
+                if w is None:
+                    w = ((r.get("weights") or {}).get("etf") or r.get("weight") or 0.0) * 100
+                key = (0, -w, order[sec_code])
+            else:
+                key = (1, 0.0, order[sec_code])
+            cands.setdefault(r["code"], []).append((key, sec_code))
+    primary = {code: min(lst)[1] for code, lst in cands.items()}
+    returns = {}
+    for period_name, rows in data["kr_wics"].items():
+        for r in rows:
+            returns[(period_name, r["code"])] = r.get("sector_return")
+    ser = data.get("series") or {}
+    return {
+        "names": names,
+        "primary": primary,
+        "returns": returns,
+        "dates": (ser.get("_benchmark") or {}).get("dates") or [],
+        "series": {k: v.get("values") or [] for k, v in ser.items() if not k.startswith("_")},
+    }
+
+
+def _primary_fields(info, code):
+    """종목의 대표 섹터 (표시 이름, 코드). 없으면 빈 값."""
+    sec = (info or {}).get("primary", {}).get(code)
+    return (info["names"].get(sec, ""), sec) if sec else ("", "")
+
+
+def _etf_rs_sector(info, period_name, code, stock_ret):
+    """일반 기간 초과수익(섹터) = 종목 수익률 − 대표 섹터의 같은 기간 수익률. 대표 섹터나 수익률이 없으면 None."""
+    sec = info["primary"].get(code)
+    if stock_ret is None or not sec:
+        return None
+    sec_ret = info["returns"].get((period_name, sec))
+    return round(stock_ret - sec_ret, 2) if sec_ret is not None else None
+
+
+def _etf_sector_window_return(info, sec_code, dt_start, dt_end):
+    """series(누적수익률 %)로 구간 수익률(%) = (1 + 끝 ÷ 100) ÷ (1 + 시작 ÷ 100) − 1. 구간 안 값이 2개 미만이면 None."""
+    import pandas as pd
+    vals = info["series"].get(sec_code)
+    if not vals or len(vals) != len(info["dates"]):
+        return None
+    s = pd.Series(vals, index=pd.DatetimeIndex(info["dates"])).sort_index().loc[dt_start:dt_end].dropna()
+    if len(s) < 2:
+        return None
+    return round(((1 + float(s.iloc[-1]) / 100) / (1 + float(s.iloc[0]) / 100) - 1) * 100, 2)
+
+
+def _fill_rs_sector_z(rows):
+    """rs_sector 로 rs_sector_z 를 다시 채운다(기존과 같은 윈저라이즈 z점수, ±5 상한)."""
+    zs = winsorized_zscores([r.get("rs_sector") for r in rows])
+    for i, r in enumerate(rows):
+        r["rs_sector_z"] = max(-ETF_SECTOR_Z_CAP, min(ETF_SECTOR_Z_CAP, zs[i])) if zs[i] is not None else None
+
+
 def attach_etf_sectors():
-    """기존 cache/stock_leaders.json 의 종목 항목에 etf_sectors 만 넣어 다시 저장한다(주가 다시 받지 않음)."""
+    """기존 cache/stock_leaders.json 에 etf_sectors·대표 섹터를 넣고, 새 섹터 캐시가 있으면 rs_sector·rs_sector_z 를 다시 채운다(주가 다시 받지 않음)."""
     if not STOCK_LEADERS_PATH.exists():
         print("[ETF섹터] stock_leaders.json 없음, 건너뜀")
         return 0
     with open(STOCK_LEADERS_PATH, "r", encoding="utf-8") as f:
         data = json.load(f)
     etf_map = load_etf_sector_map()
+    info = load_etf_sector_info()
     n = 0
-    for rows in (data.get("kr_stocks") or {}).values():
+    for period_name, rows in (data.get("kr_stocks") or {}).items():
         for r in rows:
             r["etf_sectors"] = etf_map.get(r.get("ticker"), [])
+            r["primary_sector"], r["primary_sector_code"] = _primary_fields(info, r.get("ticker"))
+            if info:
+                r["rs_sector"] = _etf_rs_sector(info, period_name, r.get("ticker"), r.get("stock_return"))
             n += 1
+        if info:
+            _fill_rs_sector_z(rows)
     tmp = STOCK_LEADERS_PATH.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
@@ -901,6 +1005,7 @@ def compute_stock_leaders():
     mapping = load_stock_sector_mapping()
     print(f"  {len(mapping)} stocks mapped")
     etf_map = load_etf_sector_map()
+    etf_info = load_etf_sector_info()
 
     print("[2/5] Fetching stock prices + volumes (KIS API 2y)...")
     t0 = time.time()
@@ -989,10 +1094,13 @@ def compute_stock_leaders():
             if stock_ret is not None and kospi_ret is not None:
                 rs_market = round(stock_ret - kospi_ret, 2)
 
-            if stock_ret is not None and wics_cd:
+            if etf_info:
+                rs_sector = _etf_rs_sector(etf_info, period_name, code, stock_ret)
+            elif stock_ret is not None and wics_cd:
                 sec_ret = sector_returns.get((period_name, wics_cd))
                 if sec_ret is not None:
                     rs_sector = round(stock_ret - sec_ret, 2)
+            p_name, p_code = _primary_fields(etf_info, code)
 
             if code in dvols:
                 vc = _stock_volume_change(dvols[code], period_days)
@@ -1007,6 +1115,8 @@ def compute_stock_leaders():
                 "wics_mcls_nm": wics_nm,
                 "wics_lcls_nm": lcls_nm,
                 "etf_sectors": etf_map.get(code, []),
+                "primary_sector": p_name,
+                "primary_sector_code": p_code,
                 "themes": themes,
                 "stock_return": stock_ret,
                 "rs_market": rs_market,
@@ -1068,6 +1178,7 @@ def compute_stock_leaders_custom(start_date, end_date):
         for r in first_period[0]:
             base_rows_by_ticker[r["ticker"]] = r
     etf_map = load_etf_sector_map()
+    etf_info = load_etf_sector_info()
 
     mapping = load_stock_sector_mapping()
     with open(TOP600_PATH, "r", encoding="utf-8") as f:
@@ -1144,7 +1255,13 @@ def compute_stock_leaders_custom(start_date, end_date):
         if stock_ret is not None and kospi_ret is not None:
             rs_market = round(stock_ret - kospi_ret, 2)
 
-        if stock_ret is not None and wics_cd and wics_cd in wics_series:
+        p_name, p_code = _primary_fields(etf_info, code)
+        if etf_info:
+            if stock_ret is not None and p_code:
+                sec_ret = _etf_sector_window_return(etf_info, p_code, dt_start, dt_end)
+                if sec_ret is not None:
+                    rs_sector = round(stock_ret - sec_ret, 2)
+        elif stock_ret is not None and wics_cd and wics_cd in wics_series:
             ws = wics_series[wics_cd].loc[dt_start:dt_end]
             if len(ws) >= 2:
                 sec_ret = round((float(ws.iloc[-1]) / float(ws.iloc[0]) - 1) * 100, 2)
@@ -1172,6 +1289,8 @@ def compute_stock_leaders_custom(start_date, end_date):
             "wics_mcls_nm": wics_nm,
             "wics_lcls_nm": lcls_nm,
             "etf_sectors": etf_map.get(code, []),
+            "primary_sector": p_name,
+            "primary_sector_code": p_code,
             "themes": themes,
             "stock_return": stock_ret,
             "rs_market": rs_market,
