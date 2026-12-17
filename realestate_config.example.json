@@ -1,0 +1,12 @@
+{
+  "baselines": {
+    "all_time": {"label": "역사적 최고가", "from": "2006-01", "to": null},
+    "period": {"label": "2026년 최고가", "from": "2026-01", "to": "2026-12"},
+    "prev_peak": {"label": "21~22년 전고점", "from": "2021-01", "to": "2022-06"}
+  },
+  "discounts": [0.10, 0.15],
+  "exclude_direct_deals": true,
+  "listing_poll_minutes": 60,
+  "tenant_keywords": ["세안고", "세 안고", "전세안고", "전세 안고", "전세끼고", "전세 끼고", "갭"],
+  "complexes": []
+}
