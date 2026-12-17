@@ -31,7 +31,7 @@
 - `CLAUDE_CODE_OAUTH_TOKEN`
 - `MERITZ_APP_KEY`, `MERITZ_APP_SECRET`
 - `KIS_IRP_CANO`, `KIS_IRP_PRDT`
-- `HOLDINGS_SHEET_ID`
+- `HOLDINGS_SHEET_ID`, `REALESTATE_SHEET_ID`(부동산 매물 추적 시트. 서비스 계정 `portfolio-sync-key.json` 에 편집 권한을 줘야 함)
 
 ## 3. git 제외 설정·데이터 파일 (저장소 루트 기준)
 
