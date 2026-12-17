@@ -609,7 +609,20 @@ def _fetch_us_dollar_volume(ticker_dict, label):
     return result
 
 
+def _note_bench_lag(group, series_dict, benchmark):
+    lasts = [s.dropna().index.max() for s in series_dict.values() if s is not None and len(s.dropna())]
+    b = benchmark.dropna() if benchmark is not None else None
+    if not lasts or b is None or len(b) == 0:
+        return
+    s_last, b_last = max(lasts), b.index.max()
+    if b_last < s_last:
+        print(f"  [RS] {group}: 벤치마크 마지막 날 {b_last.date()} 이 섹터 마지막 날 {s_last.date()} 보다 이름, 두 시계열이 모두 있는 날짜로 계산")
+
+
 def compute_rs(series, benchmark, period_days):
+    s_all, b_all = series.dropna(), benchmark.dropna()
+    common = s_all.index.intersection(b_all.index).sort_values()
+    series, benchmark = s_all.loc[common], b_all.loc[common]
     min_required = max(period_days - 5, int(period_days * 0.95))
     if len(series) < min_required or len(benchmark) < min_required:
         return None, None, None
@@ -662,8 +675,9 @@ def _build_series(sectors, benchmark):
     return out
 
 
-def _compute_kr_group(series_dict, benchmark, mapping, volume_dict=None):
+def _compute_kr_group(series_dict, benchmark, mapping, volume_dict=None, group="KR"):
     vol = volume_dict or {}
+    _note_bench_lag(group, series_dict, benchmark)
     result = {}
     for period_name, period_days in PERIODS.items():
         rows = []
@@ -687,8 +701,9 @@ def _compute_kr_group(series_dict, benchmark, mapping, volume_dict=None):
     return result
 
 
-def _compute_us_group(series_dict, benchmark, names, kr_to_us_mapping, volume_dict=None):
+def _compute_us_group(series_dict, benchmark, names, kr_to_us_mapping, volume_dict=None, group="US"):
     vol = volume_dict or {}
+    _note_bench_lag(group, series_dict, benchmark)
     rev = {}
     for kr_name, us_ticker in kr_to_us_mapping.items():
         rev.setdefault(us_ticker, []).append(kr_name)
@@ -875,6 +890,7 @@ def build_us_sectors(us_sectors, us_bench, us_vol, prev_us=None, us_nasdaq=None)
     if not us_sectors or us_bench is None or len(us_bench) == 0:
         print("  [US] 미국 섹터 또는 벤치마크를 받지 못함, 이전 캐시 유지")
         return None
+    _note_bench_lag("US sectors", us_sectors, us_bench)
     missing = [t for t in US_SECTORS if t not in us_sectors]
     prev_series = _prev_us_series(prev_us)
     prev_rows = {p: {r.get("ticker"): r for r in ((prev_us or {}).get(p) or [])} for p in PERIODS}
@@ -1358,10 +1374,10 @@ def compute_all_scores(existing=None):
     if us_part is None:
         us_part = {k: v for k, v in prev_us.items() if k in PERIODS or k == "series"}
     result["us"].update(us_part)
-    result["kr"]["themes"] = _compute_kr_group(kr_themes, kr_bench, THEME_MAPPING, kr_theme_vol)
-    result["kr"]["sizes"] = _compute_kr_group(kr_sizes, kr_bench, SIZE_MAPPING, kr_size_vol)
-    result["us"]["themes"] = _compute_us_group(us_themes, us_bench, US_THEMES, THEME_MAPPING, us_theme_vol)
-    result["us"]["sizes"] = _compute_us_group(us_sizes, us_bench, US_SIZES, SIZE_MAPPING, us_size_vol)
+    result["kr"]["themes"] = _compute_kr_group(kr_themes, kr_bench, THEME_MAPPING, kr_theme_vol, group="KR themes")
+    result["kr"]["sizes"] = _compute_kr_group(kr_sizes, kr_bench, SIZE_MAPPING, kr_size_vol, group="KR sizes")
+    result["us"]["themes"] = _compute_us_group(us_themes, us_bench, US_THEMES, THEME_MAPPING, us_theme_vol, group="US themes")
+    result["us"]["sizes"] = _compute_us_group(us_sizes, us_bench, US_SIZES, SIZE_MAPPING, us_size_vol, group="US sizes")
 
     print("[7/7] Loading KR sector data (ETF 구성 종목 기준, 없으면 WICS)...")
     result["kr"].update(_kr_sector_result())
@@ -1402,8 +1418,8 @@ def main(argv):
         kr_theme_vol = _fetch_kr_group_volume(KR_THEMES, "KR theme vol")
         kr_size_vol = _fetch_kr_group_volume(KR_SIZES, "KR size vol")
         kr_result = {}
-        kr_result["themes"] = _compute_kr_group(kr_themes, kr_bench, THEME_MAPPING, kr_theme_vol)
-        kr_result["sizes"] = _compute_kr_group(kr_sizes, kr_bench, SIZE_MAPPING, kr_size_vol)
+        kr_result["themes"] = _compute_kr_group(kr_themes, kr_bench, THEME_MAPPING, kr_theme_vol, group="KR themes")
+        kr_result["sizes"] = _compute_kr_group(kr_sizes, kr_bench, SIZE_MAPPING, kr_size_vol, group="KR sizes")
         kr_result.update(_kr_sector_result())
         idx = _kr_index_series(kr_result)
         if idx:
@@ -1430,8 +1446,8 @@ def main(argv):
         if us_result is None:
             print("[US only] 미국 섹터 전체 실패, 캐시를 덮어쓰지 않음")
             return
-        us_result["themes"] = _compute_us_group(us_themes, us_bench, US_THEMES, THEME_MAPPING, us_theme_vol)
-        us_result["sizes"] = _compute_us_group(us_sizes, us_bench, US_SIZES, SIZE_MAPPING, us_size_vol)
+        us_result["themes"] = _compute_us_group(us_themes, us_bench, US_THEMES, THEME_MAPPING, us_theme_vol, group="US themes")
+        us_result["sizes"] = _compute_us_group(us_sizes, us_bench, US_SIZES, SIZE_MAPPING, us_size_vol, group="US sizes")
         data = {
             "last_updated": datetime.now().isoformat(timespec="seconds"),
             "kr": existing.get("kr", {}),
