@@ -3527,7 +3527,11 @@
     const RT_DIR = { EE: '동', WW: '서', SS: '남', NN: '북', ES: '남동', WS: '남서', EN: '북동', WN: '북서', SE: '남동', SW: '남서', NE: '북동', NW: '북서' };
     const RT_CHECK = '입주 가능 표기 있음 — 임대차 확인 필요';
     let rtData = null, rtOpenRows = {}, rtMolitOpen = {}, rtPrev = null, rtTimer = null, rtBusy = false;
-    function rtEok(v) { if (v == null) return '-'; let t = (Math.round(v / 100) / 100).toFixed(2); if (t.endsWith('0')) t = t.slice(0, -1); return t + '억'; }
+    function rtEok(v) {
+        if (v == null || v === '' || !isFinite(Number(v))) return '-';
+        const man = Math.round(Math.abs(Number(v))), q = Math.floor((man + 500) / 1000);
+        return (Number(v) < 0 && q > 0 ? '-' : '') + Math.floor(q / 10) + '.' + (q % 10) + '억';
+    }
     function rtYm(d) { return d ? d.slice(2, 4) + '.' + d.slice(5, 7) : ''; }
     function rtYmd(d) { return d ? d.slice(2, 4) + '.' + d.slice(5, 7) + '.' + d.slice(8, 10) : ''; }
     function rtTime(s) { return s ? s.slice(5, 10).replace('-', '.') + ' ' + s.slice(11, 16) : '-'; }
