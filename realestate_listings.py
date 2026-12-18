@@ -213,8 +213,14 @@ class FinLand:
         groups = self.call(PYEONG_API.format(complex_no)) or []
         return parse_complex(complex_no, c, groups)
 
-    def sale_articles(self, complex_no):
-        body = {"size": PAGE_SIZE, "complexNumber": int(complex_no), "tradeTypes": ["A1"], "pyeongTypes": [],
+    def target_pyeong_types(self, cx):
+        """설정한 평형(areas)에 드는 네이버 면적 타입 번호. 못 고르면 빈 목록(전체 요청)."""
+        groups = self.call(PYEONG_API.format(cx["naver_complex_no"])) or []
+        return [t["number"] for g in groups for t in (g.get("pyeongTypes") or [])
+                if t.get("number") is not None and area_of(cx, t.get("exclusiveArea"))]
+
+    def sale_articles(self, complex_no, pyeong_types=None):
+        body = {"size": PAGE_SIZE, "complexNumber": int(complex_no), "tradeTypes": ["A1"], "pyeongTypes": list(pyeong_types or []),
                 "dongNumbers": [], "userChannelType": "MOBILE", "articleSortType": "RANKING_DESC", "lastInfo": []}
         out, total = [], None
         for _ in range(MAX_PAGES):
@@ -673,7 +679,7 @@ def run(dry=False, only=None):
             for cx in complexes:
                 c0, r0 = time.time(), fl.requests
                 try:
-                    raw = fl.sale_articles(cx["naver_complex_no"])
+                    raw = fl.sale_articles(cx["naver_complex_no"], fl.target_pyeong_types(cx))
                 except CollectError as e:
                     print(f"[{cx['name']}] 수집 실패: {e}", flush=True)
                     fail_alert(f"{cx['name']} {e}", state, dry)
