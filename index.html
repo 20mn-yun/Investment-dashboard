@@ -3634,7 +3634,7 @@
         const ls = r.detail.listings || [];
         const lt = ls.length ? `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>등급</th><th class="rt-r">호가</th><th>동</th><th>층</th><th>향</th><th>고점 평균가 대비</th><th>구분</th><th>저층</th><th>최초 등록<br>(묶음 기준)</th><th>중개</th><th>매물</th></tr></thead><tbody>` +
             ls.map(x => `<tr class="${x.passes_filters ? '' : 'rt-filtered'}"><td>${r.basis.status === 'ok' ? rtGrade(x.level) : ''}</td>` +
-                `<td>${rtPx(`<span class="rt-amt">${rtEok(x.price)}</span>`, x.price_max && x.price_max !== x.price ? `최고 ${rtEok(x.price_max)}` : '')}</td>` +
+                `<td>${rtPx(`<span class="rt-amt">${rtEok(x.price)}</span>`, x.price_max && rtEok(x.price_max) !== rtEok(x.price) ? `최고 ${rtEok(x.price_max)}` : '')}</td>` +
                 `<td>${mvEsc(x.dong || '-')}</td><td>${mvEsc(x.floor != null ? x.floor + '/' + (x.total_floor || '') : (x.floor_text || '-'))}</td><td>${mvEsc(rtDir(x.direction))}</td>` +
                 `<td>${rtPct(x.pct_avg)}</td>` +
                 `<td class="l">${x.tenant ? (x.check ? `세 낀 <span class="rt-tag warn">${RT_CHECK}</span>` : '세 낀') : '일반'}${x.passes_filters ? '' : ' <span class="rt-tag">필터 제외</span>'}</td>` +
