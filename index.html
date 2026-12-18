@@ -1531,6 +1531,65 @@
         :is(#tab-mview, #tab-rview, #tab-wreview) details.mv-fold { margin-top: 12px; }
         :is(#tab-mview, #tab-rview, #tab-wreview) details.mv-fold summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
         @media (max-width: 600px) { :is(#tab-mview, #tab-rview, #tab-wreview) .mv-sel { margin-left: 0; } }
+        #tab-rtrack { --rt-c1: 10em; --rt-c2: 6.5em; }
+        #tab-rtrack .rt-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+        #tab-rtrack .rt-note { color: var(--text-muted); font-size: var(--fs-sm); margin-right: auto; }
+        #tab-rtrack .rt-btn { background: var(--bg-panel); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 12px; font-size: var(--fs-md); cursor: pointer; min-height: 32px; }
+        #tab-rtrack .rt-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+        #tab-rtrack .rt-btn:disabled { opacity: 0.5; cursor: default; }
+        #tab-rtrack .rt-btn.danger:hover:not(:disabled) { border-color: var(--up); color: var(--up); }
+        #tab-rtrack .rt-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 8px; }
+        #tab-rtrack table.rt-table { border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); min-width: 100%; }
+        #tab-rtrack .rt-table th, #tab-rtrack .rt-table td { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 6px 8px; white-space: nowrap; text-align: right; color: var(--text); background: var(--bg); }
+        #tab-rtrack .rt-table th { background: var(--bg-panel); color: var(--text-muted); font-weight: normal; text-align: center; }
+        #tab-rtrack .rt-table th.rt-grp { color: var(--text); font-weight: bold; }
+        #tab-rtrack .rt-table .rt-s1 { position: sticky; left: 0; z-index: 2; min-width: var(--rt-c1); max-width: var(--rt-c1); width: var(--rt-c1); text-align: left; white-space: normal; }
+        #tab-rtrack .rt-table .rt-s2 { position: sticky; left: var(--rt-c1); z-index: 2; min-width: var(--rt-c2); width: var(--rt-c2); text-align: left; box-shadow: 2px 0 4px rgba(0,0,0,0.08); }
+        #tab-rtrack .rt-table th.rt-s1, #tab-rtrack .rt-table th.rt-s2 { z-index: 3; background: var(--bg-panel); }
+        #tab-rtrack .rt-table tr.rt-row { cursor: pointer; }
+        #tab-rtrack .rt-table tr.rt-row:hover td { background: var(--bg-hover); }
+        #tab-rtrack .rt-table tr.rt-row.open td { background: var(--accent-bg); }
+        #tab-rtrack .rt-table td.rt-key { font-weight: bold; }
+        #tab-rtrack .rt-up { color: var(--up); }
+        #tab-rtrack .rt-down { color: var(--accent); }
+        #tab-rtrack .rt-dim { color: var(--text-dim); font-size: var(--fs-sm); }
+        #tab-rtrack .rt-tag { display: inline-block; font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-right: 4px; color: var(--text-muted); background: var(--bg-card); white-space: nowrap; }
+        #tab-rtrack .rt-table, #tab-rtrack table.rt-mini { font-variant-numeric: tabular-nums; }
+        #tab-rtrack .rt-amt { display: inline-block; text-align: right; font-variant-numeric: tabular-nums; }
+        #tab-rtrack .rt-tag.warn { color: var(--up); border-color: var(--up); }
+        #tab-rtrack .rt-tag.ok { color: var(--green); border-color: var(--green); }
+        #tab-rtrack .rt-none { color: var(--text-dim); }
+        #tab-rtrack tr.rt-detail > td { background: var(--bg-card); text-align: left; padding: 0; white-space: normal; }
+        #tab-rtrack .rt-detail-in { position: sticky; left: 0; max-width: calc(100vw - 48px); padding: 10px 12px 14px; }
+        #tab-rtrack .rt-sub { font-weight: bold; font-size: var(--fs-md); margin: 12px 0 6px; color: var(--text); }
+        #tab-rtrack .rt-sub:first-child { margin-top: 0; }
+        #tab-rtrack .rt-mini-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        #tab-rtrack table.rt-mini { border-collapse: collapse; font-size: var(--fs-sm); }
+        #tab-rtrack table.rt-mini th, #tab-rtrack table.rt-mini td { border: 1px solid var(--border); padding: 4px 8px; white-space: nowrap; text-align: right; background: var(--bg); }
+        #tab-rtrack table.rt-mini th { background: var(--bg-panel); color: var(--text-muted); font-weight: normal; text-align: center; }
+        #tab-rtrack table.rt-mini td.l { text-align: left; }
+        #tab-rtrack table.rt-mini tr.rt-filtered td { color: var(--text-dim); }
+        #tab-rtrack table.rt-mini a { color: var(--accent); }
+        #tab-rtrack details.rt-more { margin-top: 8px; }
+        #tab-rtrack details.rt-more summary, #tab-rtrack details.rt-fold > summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
+        #tab-rtrack details.rt-fold { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 12px; }
+        #tab-rtrack details.rt-fold > summary { font-size: var(--fs-base); font-weight: bold; }
+        #tab-rtrack .rt-add { display: flex; gap: 8px; margin: 12px 0 6px; }
+        #tab-rtrack .rt-add input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: var(--fs-md); }
+        #tab-rtrack .rt-msg { font-size: var(--fs-sm); color: var(--text-muted); min-height: 1.2em; }
+        #tab-rtrack .rt-msg.err { color: var(--up); }
+        #tab-rtrack .rt-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+        #tab-rtrack .rt-card-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+        #tab-rtrack .rt-card-name { font-weight: bold; font-size: var(--fs-base); }
+        #tab-rtrack .rt-card a { color: var(--accent); font-size: var(--fs-sm); }
+        #tab-rtrack .rt-field { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; font-size: var(--fs-md); }
+        #tab-rtrack .rt-field > .rt-lab { flex: 0 0 7em; color: var(--text-muted); padding-top: 2px; }
+        #tab-rtrack .rt-field > .rt-val { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+        #tab-rtrack .rt-field label { cursor: pointer; overflow-wrap: anywhere; }
+        #tab-rtrack .rt-field input[type=text], #tab-rtrack .rt-field input[type=number] { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: var(--fs-md); }
+        #tab-rtrack .rt-field input[type=number] { width: 5em; }
+        #tab-rtrack .rt-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+        @media (max-width: 600px) { #tab-rtrack { --rt-c1: 6em; --rt-c2: 4.6em; } #tab-rtrack .rt-field { flex-direction: column; gap: 2px; } #tab-rtrack .rt-field > .rt-lab { flex: none; } }
         #tab-wreview .wr-rate { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
         #tab-wreview .wr-rate-big { font-size: var(--fs-2xl); font-weight: bold; color: var(--text); }
         #tab-wreview .wr-rate-sub { color: var(--text-muted); font-size: var(--fs-sm); }
@@ -2024,11 +2083,17 @@
         </div>
     </div>
     <div class="tab-group">
+        <div class="tab-group-name">부동산</div>
+        <div class="tab-group-tabs">
+            <div class="tab" data-tab="rview" onclick="switchTab('rview')">부동산시황 정리</div>
+            <div class="tab" data-tab="rtrack" onclick="switchTab('rtrack')">부동산 매물 추적</div>
+        </div>
+    </div>
+    <div class="tab-group">
         <div class="tab-group-name">기타</div>
         <div class="tab-group-tabs">
             <div class="tab" data-tab="korea" onclick="switchTab('korea')">이격도</div>
             <div class="tab" data-tab="news" onclick="switchTab('news')">글로벌 뉴스 검색</div>
-            <div class="tab" data-tab="rview" onclick="switchTab('rview')">부동산시황 정리</div>
         </div>
     </div>
 </div>
@@ -2231,6 +2296,25 @@
 <div class="tab-content" id="tab-rview">
     <div class="mv-head"><span class="mv-note">Cowork 대화에서 정리한 부동산 시황을 화자별로 보여 줍니다</span><button class="mv-btn" onclick="loadMview('realestate')">새로고침</button></div>
     <div id="rv-body"><div class="loading">불러오는 중...</div></div>
+</div>
+
+<div class="tab-content" id="tab-rtrack">
+    <div class="rt-head">
+        <span class="rt-note" id="rt-note">국토부 실거래 기준가와 네이버 매물 최저가를 단지·평형별로 보여 줍니다. 행을 누르면 매물과 거래 목록이 펼쳐집니다</span>
+        <button class="rt-btn" onclick="rtLoad(true)" title="저장된 실거래로 기준가만 다시 계산">기준가 다시 계산</button>
+        <button class="rt-btn" onclick="rtLoad()">새로고침</button>
+    </div>
+    <div id="rt-body"><div class="loading">불러오는 중...</div></div>
+    <details class="rt-fold" id="rt-manage-fold">
+        <summary>단지 추가·관리</summary>
+        <div class="rt-add">
+            <input type="text" id="rt-url" placeholder="네이버 부동산 단지 링크 (naver.me 줄임 링크 또는 fin.land.naver.com 주소)" onkeydown="if(event.key==='Enter')rtPreviewGo()">
+            <button class="rt-btn" id="rt-preview-btn" onclick="rtPreviewGo()">확인</button>
+        </div>
+        <div class="rt-msg" id="rt-add-msg"></div>
+        <div id="rt-preview"></div>
+        <div id="rt-manage"></div>
+    </details>
 </div>
 
 <!-- 주간 복기 탭 (weekly_reviews/, Cowork 대화 → MCP save_weekly_review) -->
@@ -3431,6 +3515,246 @@
         }
     }
 
+    const RT_DIR = { EE: '동', WW: '서', SS: '남', NN: '북', ES: '남동', WS: '남서', EN: '북동', WN: '북서', SE: '남동', SW: '남서', NE: '북동', NW: '북서' };
+    const RT_CHECK = '입주 가능 표기 있음 — 임대차 확인 필요';
+    let rtData = null, rtOpenRows = {}, rtPrev = null, rtTimer = null, rtBusy = false;
+    function rtEok(v) { if (v == null) return '-'; let t = (Math.round(v / 100) / 100).toFixed(2); if (t.endsWith('0')) t = t.slice(0, -1); return t + '억'; }
+    function rtYm(d) { return d ? d.slice(2, 4) + '.' + d.slice(5, 7) : ''; }
+    function rtYmd(d) { return d ? d.slice(2, 4) + '.' + d.slice(5, 7) + '.' + d.slice(8, 10) : ''; }
+    function rtTime(s) { return s ? s.slice(5, 10).replace('-', '.') + ' ' + s.slice(11, 16) : '-'; }
+    function rtPct(p) { if (p == null) return '<span class="rt-none">-</span>'; const c = p > 0 ? 'rt-up' : (p < 0 ? 'rt-down' : ''); return `<span class="${c}">${p > 0 ? '+' : ''}${p.toFixed(1)}%</span>`; }
+    function rtGrade(l) { return l === 2 ? '🔴 ' : (l === 1 ? '🟡 ' : ''); }
+    function rtDir(c) { return RT_DIR[c] ? RT_DIR[c] + '향' : (c || '-'); }
+    function rtReg(r) { return r === false ? '<span class="rt-tag warn">등기 전</span>' : (r === true ? '' : ''); }
+    function rtLabelYear(s) { return String(s || '').replace(/\(.*?\)/g, ''); }
+    function rtTags(m) {
+        if (!m) return '';
+        return (m.low ? '<span class="rt-tag">저층</span>' : '') + (m.check ? `<span class="rt-tag warn" title="${RT_CHECK}">확인 필요</span>` : '');
+    }
+    function rtMinCell(m, basis) {
+        if (!m) return '<span class="rt-none">-</span>';
+        const g = basis.status === 'ok' ? rtGrade(m.level) : '';
+        return `${rtTags(m)}${m.count_at_min > 1 ? `<span class="rt-dim">${m.count_at_min}건</span> ` : ''}${g}<span class="rt-amt">${rtEok(m.price)}</span>`;
+    }
+    function rtAvgCell(a) {
+        if (!a || a.status !== 'ok') return '<span class="rt-none">거래 부족</span>';
+        return `<span class="rt-dim">(${a.count}건)</span> <span class="rt-amt">${rtEok(a.avg)}</span>`;
+    }
+    function rtTradeCell(t, withReg) {
+        if (!t) return '<span class="rt-none">-</span>';
+        return `${withReg ? rtReg(t.registered) : ''}<span class="rt-dim">(${rtYm(t.date)})</span> <span class="rt-amt">${rtEok(t.amount)}</span>`;
+    }
+    async function rtLoad(refresh) {
+        const body = document.getElementById('rt-body');
+        if (rtTimer) { clearTimeout(rtTimer); rtTimer = null; }
+        try {
+            const res = await fetch(API_BASE + '/api/realestate/tracker' + (refresh ? '?refresh=1' : ''));
+            const d = await res.json();
+            if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+            rtData = d;
+            rtRender();
+            rtRenderManage();
+            const busy = d.manual.running || d.complexes.some(c => c.trades_status && c.trades_status.status === 'collecting');
+            if (busy && document.getElementById('tab-rtrack').classList.contains('active')) rtTimer = setTimeout(() => rtLoad(), 15000);
+        } catch (e) {
+            body.innerHTML = `<div class="rt-msg err">불러오지 못했습니다: ${mvEsc(e.message)} <button class="rt-btn" onclick="rtLoad()">다시 시도</button></div>`;
+        }
+    }
+    function rtRender() {
+        const d = rtData, body = document.getElementById('rt-body');
+        if (!d.rows.length) {
+            body.innerHTML = '<div class="rt-msg">추적 중인 단지가 없습니다. 아래 \'단지 추가·관리\'에서 네이버 부동산 링크로 추가하세요.</div>';
+            document.getElementById('rt-manage-fold').open = true;
+            return;
+        }
+        const L = d.labels || {}, py = rtLabelYear(L.period || '2026년'), pp = rtLabelYear(L.prev_peak || '21~22년').replace(/전고점/, '').trim();
+        const head = `<thead><tr><th class="rt-s1" rowspan="2">단지</th><th class="rt-s2" rowspan="2">평형</th>` +
+            `<th class="rt-grp" colspan="3">기준: ${mvEsc(L.period || '')} 고점 평균가</th><th class="rt-grp" colspan="4">현재 매물</th>` +
+            `<th class="rt-grp" colspan="4">참고: ${mvEsc(py)} 최고가</th><th class="rt-grp" colspan="2">참고: 역사적</th>` +
+            `<th class="rt-grp" colspan="4">참고: ${mvEsc(pp)}</th><th class="rt-grp" colspan="3">기타</th></tr><tr>` +
+            `<th>고점 평균가<br>(건수·기간)</th><th>기본선<br>-10%</th><th>목표가<br>-15%</th>` +
+            `<th>세 낀 매물<br>최저가</th><th>일반 매물<br>최저가</th><th>최저가의<br>고점 평균가 대비</th><th>매물 수<br>(세 낀/일반)</th>` +
+            `<th>최고가<br>(계약월)</th><th>-10%</th><th>-15%</th><th>최저가의<br>최고가 대비</th>` +
+            `<th>최고가<br>(계약월)</th><th>고점 평균가<br>(건수)</th>` +
+            `<th>전고점<br>(계약월)</th><th>전고점 대비<br>상승률</th><th>고점 평균가<br>(건수)</th><th>그 대비<br>상승률</th>` +
+            `<th>최근 실거래<br>(일자)</th><th>실거래<br>갱신</th><th>매물<br>갱신</th></tr></thead>`;
+        const rows = d.rows.map((r, i) => {
+            const id = r.key + '|' + r.label, b = r.basis, l = r.listings, pm = r.period_max, open = !!rtOpenRows[id];
+            const basis = b.status === 'ok'
+                ? `<span class="rt-dim">(${b.count}건·${b.window_days}일)</span> <span class="rt-amt">${rtEok(b.avg)}</span>`
+                : `<span class="rt-none">기준 없음${b.reason ? ' (' + mvEsc(b.reason) + ')' : ''}</span>`;
+            const cnt = (l.count_check ? `<span class="rt-tag warn" title="${RT_CHECK}">확인 필요 ${l.count_check}</span>` : '') +
+                (l.count_filtered ? `<span class="rt-dim" title="필터(최저 층·제외 동)로 뺀 매물">제외 ${l.count_filtered}</span> ` : '') +
+                `<span class="rt-amt">${l.count_tenant} / ${l.count_normal}</span>`;
+            const tr = `<tr class="rt-row${open ? ' open' : ''}" data-i="${i}" onclick="rtToggle(${i})">` +
+                `<td class="rt-s1 rt-key">${mvEsc(r.name)}</td><td class="rt-s2">${mvEsc(r.area_name)}</td>` +
+                `<td>${basis}</td><td>${b.status === 'ok' ? rtEok(b.d10) : '-'}</td><td>${b.status === 'ok' ? rtEok(b.d15) : '-'}</td>` +
+                `<td>${rtMinCell(l.min_tenant, b)}</td><td>${rtMinCell(l.min_normal, b)}</td><td>${rtPct(l.pct_avg)}</td><td>${cnt}</td>` +
+                `<td>${pm ? rtTradeCell(pm, true) : '<span class="rt-none">-</span>'}</td><td>${pm ? rtEok(pm.d10) : '-'}</td><td>${pm ? rtEok(pm.d15) : '-'}</td><td>${rtPct(pm ? pm.pct : null)}</td>` +
+                `<td>${rtTradeCell(r.all_time.max, false)}</td><td>${rtAvgCell(r.all_time.avg)}</td>` +
+                `<td>${rtTradeCell(r.prev_peak.max, false)}</td><td>${rtPct(r.prev_peak.pct)}</td><td>${rtAvgCell(r.prev_peak.avg)}</td><td>${rtPct(r.prev_peak.pct_avg)}</td>` +
+                `<td>${r.recent ? `<span class="rt-dim">(${rtYmd(r.recent.date)})</span> <span class="rt-amt">${rtEok(r.recent.amount)}</span>` : '-'}</td>` +
+                `<td>${rtTime(r.trades_fetched_at)}</td><td>${rtTime(r.listings_collected_at)}</td></tr>`;
+            return tr + (open ? rtDetailRow(r) : '');
+        }).join('');
+        body.innerHTML = `<div class="rt-wrap"><table class="rt-table">${head}<tbody>${rows}</tbody></table></div>` +
+            `<div class="rt-msg">🟡 고점 평균가 -10% 이하 · 🔴 -15% 이하. 저층 = ${d.low_floor_max}층 이하 또는 '저'층 표기. 기준가 계산 ${rtTime(d.summary_generated_at)}</div>`;
+    }
+    function rtToggle(i) {
+        const r = rtData.rows[i], id = r.key + '|' + r.label;
+        rtOpenRows[id] = !rtOpenRows[id];
+        rtRender();
+    }
+    function rtTradeTable(list) {
+        if (!list || !list.length) return '<div class="rt-msg">(없음)</div>';
+        return `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>계약일</th><th>단지명</th><th>동</th><th>층</th><th>전용</th><th>금액</th><th>등기</th></tr></thead><tbody>` +
+            list.map(t => `<tr><td>${mvEsc(t.date)}</td><td class="l">${mvEsc(t.apt_nm || '')}</td><td>${mvEsc(t.dong || '-')}</td><td>${t.floor ?? '-'}</td>` +
+                `<td>${t.area != null ? Number(t.area).toFixed(2) : '-'}</td><td>${rtEok(t.amount)}</td>` +
+                `<td>${t.registered === true ? '등기' : (t.registered === false ? '<span class="rt-up">등기 전</span>' : '<span class="rt-none">정보 없음</span>')}</td></tr>`).join('') +
+            '</tbody></table></div>';
+    }
+    function rtDetailRow(r) {
+        const ls = r.detail.listings || [];
+        const lt = ls.length ? `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>등급</th><th>호가</th><th>동</th><th>층</th><th>향</th><th>고점 평균가 대비</th><th>구분</th><th>저층</th><th>최초 등록<br>(묶음 기준)</th><th>중개</th><th>매물</th></tr></thead><tbody>` +
+            ls.map(x => `<tr class="${x.passes_filters ? '' : 'rt-filtered'}"><td>${r.basis.status === 'ok' ? rtGrade(x.level) : ''}</td>` +
+                `<td>${x.price_max && x.price_max !== x.price ? `<span class="rt-dim">최고 ${rtEok(x.price_max)}</span> ` : ''}<span class="rt-amt">${rtEok(x.price)}</span></td>` +
+                `<td>${mvEsc(x.dong || '-')}</td><td>${mvEsc(x.floor != null ? x.floor + '/' + (x.total_floor || '') : (x.floor_text || '-'))}</td><td>${mvEsc(rtDir(x.direction))}</td>` +
+                `<td>${rtPct(x.pct_avg)}</td>` +
+                `<td class="l">${x.tenant ? (x.check ? `세 낀 <span class="rt-tag warn">${RT_CHECK}</span>` : '세 낀') : '일반'}${x.passes_filters ? '' : ' <span class="rt-tag">필터 제외</span>'}</td>` +
+                `<td>${x.low ? '저층' : ''}</td><td>${mvEsc(x.exposure_date || '-')}</td><td>${x.realtor_count || ''}곳</td>` +
+                `<td><a href="${mvEsc(x.link)}" target="_blank" rel="noopener">열기</a></td></tr>`).join('') + '</tbody></table></div>'
+            : '<div class="rt-msg">(매물 없음 — 아직 수집 전이거나 매물이 없습니다)</div>';
+        const at = r.detail.avg_trades || {};
+        return `<tr class="rt-detail"><td colspan="22"><div class="rt-detail-in">` +
+            `<div class="rt-sub">${mvEsc(r.name)} ${mvEsc(r.area_name)} — 현재 매물 ${ls.length}건 (가격순)</div>${lt}` +
+            `<div class="rt-sub">최근 실거래 10건</div>${rtTradeTable(r.detail.recent_trades)}` +
+            `<div class="rt-sub">${mvEsc((rtData.labels || {}).period || '')} 고점 평균가에 들어간 거래</div>${rtTradeTable(at.period)}` +
+            `<details class="rt-more"><summary>역사적 고점 평균가에 들어간 거래 (${(at.all_time || []).length}건)</summary>${rtTradeTable(at.all_time)}</details>` +
+            `<details class="rt-more"><summary>${mvEsc(rtLabelYear((rtData.labels || {}).prev_peak || ''))} 고점 평균가에 들어간 거래 (${(at.prev_peak || []).length}건)</summary>${rtTradeTable(at.prev_peak)}</details>` +
+            `</div></td></tr>`;
+    }
+    function rtMsg(text, err) { const m = document.getElementById('rt-add-msg'); m.textContent = text || ''; m.className = 'rt-msg' + (err ? ' err' : ''); }
+    async function rtApi(method, path, body) {
+        const res = await fetch(API_BASE + path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        let d = {};
+        try { d = await res.json(); } catch (e) { d = { error: 'HTTP ' + res.status }; }
+        if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        return d;
+    }
+    function rtChecks(name, opts, checked) {
+        return opts.map(o => `<label><input type="checkbox" name="${name}" value="${mvEsc(o.value)}"${checked.includes(o.value) ? ' checked' : ''}> ${o.html}</label>`).join('');
+    }
+    function rtPicked(root, name) { return [...root.querySelectorAll(`input[name="${name}"]:checked`)].map(x => x.value); }
+    function rtAreaOpts(list) { return (list || []).map(o => ({ value: String(o.label), html: `전용 ${mvEsc(o.label)}㎡${o.types && o.types.length ? ` <span class="rt-dim">${mvEsc(o.types.join(', '))}</span>` : ''}` })); }
+    function rtMolitOpts(list) { return (list || []).map(c => ({ value: c.apt_nm, html: `${mvEsc(c.apt_nm)} <span class="rt-dim">${mvEsc(c.umd_nm || '')} ${mvEsc(c.jibun || '')} · ${c.build_year || '?'}년 · ${c.trades}건</span>` })); }
+    function rtFilterFields(f) {
+        f = f || {};
+        return `<div class="rt-field"><span class="rt-lab">최저 층</span><span class="rt-val"><input type="number" min="1" max="80" class="rt-minfloor" value="${f.min_floor ?? ''}" placeholder="없음"></span></div>` +
+            `<div class="rt-field"><span class="rt-lab">제외 동</span><span class="rt-val"><input type="text" class="rt-exdongs" value="${mvEsc((f.exclude_dongs || []).join(', '))}" placeholder="예: 101, 102"></span></div>`;
+    }
+    function rtReadFilters(root) {
+        const mf = root.querySelector('.rt-minfloor').value.trim();
+        return { min_floor: mf === '' ? null : mf, exclude_dongs: root.querySelector('.rt-exdongs').value };
+    }
+    async function rtPreviewGo() {
+        const url = document.getElementById('rt-url').value.trim(), btn = document.getElementById('rt-preview-btn');
+        if (!url || rtBusy) return;
+        rtBusy = true; btn.disabled = true; rtMsg('네이버에서 단지 정보를 확인하는 중... (10~30초)');
+        document.getElementById('rt-preview').innerHTML = '';
+        try {
+            const d = await rtApi('POST', '/api/realestate/complexes/preview', { url });
+            rtPrev = d.item; rtMsg(''); rtRenderPreview();
+        } catch (e) { rtMsg('확인 실패: ' + e.message, true); }
+        finally { rtBusy = false; btn.disabled = false; }
+    }
+    function rtRenderPreview() {
+        const p = rtPrev, el = document.getElementById('rt-preview');
+        if (!p) { el.innerHTML = ''; return; }
+        const m = p.molit || {};
+        const molit = m.status === 'ok'
+            ? (m.candidates.length ? rtChecks('rt-pv-molit', rtMolitOpts(m.candidates), m.auto || []) +
+                (m.auto && m.auto.length ? '' : '<span class="rt-dim">같은 법정동의 국토부 단지명입니다. 이 단지에 해당하는 이름을 모두 고르세요(1~4단지처럼 나뉘어 있으면 전부).</span>')
+                : '<span class="rt-dim">같은 법정동에 국토부 거래가 없습니다</span>')
+            : `<span class="rt-dim">${mvEsc(p.gu_name)}의 실거래가 아직 없습니다. 추가하면 실거래 수집(2006년부터, 몇 분 걸림)을 시작하고, 끝나면 이 화면의 '단지 관리'에서 국토부 단지명을 고릅니다(이름이 하나로 딱 맞으면 자동 선택).</span>`;
+        el.innerHTML = `<div class="rt-card" id="rt-pv-card"><div class="rt-card-top"><span class="rt-card-name">${mvEsc(p.name)}</span>` +
+            `<span class="rt-dim">${mvEsc(p.address)} · ${mvEsc(p.gu_name)} · 법정동 ${mvEsc(p.legal_code)}</span>` +
+            `<span class="rt-dim">${p.households || '?'}세대 · ${p.dong_count || '?'}개 동 · 사용승인 ${mvEsc(p.use_approval_date || '?')}</span>` +
+            `<a href="${mvEsc(p.naver_url)}" target="_blank" rel="noopener">네이버에서 보기</a></div>` +
+            (p.duplicate ? '<div class="rt-msg err">이미 추가된 단지입니다</div>' : '') +
+            `<div class="rt-field"><span class="rt-lab">평형</span><span class="rt-val">${rtChecks('rt-pv-area', rtAreaOpts(p.areas), (p.areas || []).filter(a => a.default).map(a => String(a.label)))}</span></div>` +
+            `<div class="rt-field"><span class="rt-lab">국토부 단지명</span><span class="rt-val">${molit}</span></div>` +
+            rtFilterFields({}) +
+            `<div class="rt-actions"><button class="rt-btn" onclick="rtAdd()"${p.duplicate ? ' disabled' : ''}>추가</button>` +
+            `<span class="rt-dim">추가하면 기준가를 바로 계산하고, 매물은 다음 예약 회차(오후 6시)에 받습니다.</span></div></div>`;
+    }
+    async function rtAdd() {
+        const card = document.getElementById('rt-pv-card');
+        if (!rtPrev || !card || rtBusy) return;
+        const areas = rtPicked(card, 'rt-pv-area');
+        if (!areas.length) { rtMsg('평형을 하나 이상 고르세요', true); return; }
+        rtBusy = true; rtMsg('추가하는 중...');
+        try {
+            const d = await rtApi('POST', '/api/realestate/complexes', { complex_no: rtPrev.complex_no, areas, molit_names: rtPicked(card, 'rt-pv-molit'), filters: rtReadFilters(card) });
+            rtMsg(`${d.complex.name} 추가됨` + (d.backfill_started ? ' — 실거래 수집을 시작했습니다' : ''));
+            rtPrev = null; document.getElementById('rt-url').value = ''; rtRenderPreview();
+            await rtLoad();
+        } catch (e) { rtMsg('추가 실패: ' + e.message, true); }
+        finally { rtBusy = false; }
+    }
+    function rtStatusChip(st) {
+        if (!st) return '';
+        if (st.status === 'ok') return `<span class="rt-tag ok">실거래 ${st.months}개월 · 갱신 ${rtTime(st.fetched_at)}</span>`;
+        if (st.status === 'collecting') return '<span class="rt-tag warn">실거래 수집 중</span>';
+        return `<span class="rt-tag warn">${mvEsc(st.note || st.status)}</span>`;
+    }
+    function rtRenderManage() {
+        const d = rtData, el = document.getElementById('rt-manage'), m = d.manual;
+        el.innerHTML = `<div class="rt-msg">지금 수집: 오늘 ${m.used}/${m.limit}회 사용${m.running ? ' · 수집 진행 중' : ''}${m.last && m.last.finished ? ` · 마지막 ${rtTime(m.last.finished)} (코드 ${m.last.rc})` : ''}</div>` +
+            d.complexes.map((c, i) => {
+                const st = c.trades_status || {};
+                const molit = c.molit_candidates
+                    ? rtChecks('rt-mg-molit', rtMolitOpts(c.molit_candidates), c.molit_names)
+                    : (c.molit_names.length ? mvEsc(c.molit_names.join(', ')) : `<span class="rt-dim">${st.status === 'collecting' ? '실거래 수집이 끝나면 고를 수 있습니다' : '실거래가 없어 고를 수 없습니다'}</span>`);
+                const resume = ['interrupted', 'failed', 'no_data'].includes(st.status) ? ` <button class="rt-btn" onclick="rtBackfill(${i})">실거래 수집 이어받기</button>` : '';
+                return `<div class="rt-card" id="rt-mg-${i}"><div class="rt-card-top"><span class="rt-card-name">${mvEsc(c.name)}</span>` +
+                    `<span class="rt-dim">${mvEsc(c.gu_name)} ${mvEsc(c.address || '')} · 단지 번호 ${mvEsc(c.naver_complex_no)}</span>` +
+                    `<a href="${mvEsc(c.naver_url)}" target="_blank" rel="noopener">네이버</a>${rtStatusChip(st)}${resume}` +
+                    `<span class="rt-dim">매물 갱신 ${rtTime(c.listings_collected_at)}</span></div>` +
+                    (c.molit_names.length ? '' : '<div class="rt-msg err">국토부 단지명이 없어 기준가를 계산하지 못합니다</div>') +
+                    `<div class="rt-field"><span class="rt-lab">평형</span><span class="rt-val">${rtChecks('rt-mg-area', rtAreaOpts(c.area_options), c.areas)}</span></div>` +
+                    `<div class="rt-field"><span class="rt-lab">국토부 단지명</span><span class="rt-val">${molit}</span></div>` +
+                    rtFilterFields(c.filters) +
+                    `<div class="rt-actions"><button class="rt-btn" onclick="rtSave(${i})">저장</button>` +
+                    `<button class="rt-btn" onclick="rtCollect(${i})"${m.left <= 0 || m.running ? ' disabled' : ''}>지금 수집 (남은 ${m.left}회)</button>` +
+                    `<button class="rt-btn danger" onclick="rtDelete(${i})">삭제</button><span class="rt-msg" id="rt-mg-msg-${i}"></span></div></div>`;
+            }).join('');
+    }
+    function rtCardMsg(i, text, err) { const m = document.getElementById('rt-mg-msg-' + i); if (m) { m.textContent = text; m.className = 'rt-msg' + (err ? ' err' : ''); } }
+    async function rtSave(i) {
+        const c = rtData.complexes[i], card = document.getElementById('rt-mg-' + i), body = { areas: rtPicked(card, 'rt-mg-area'), filters: rtReadFilters(card) };
+        if (c.molit_candidates) body.molit_names = rtPicked(card, 'rt-mg-molit');
+        rtCardMsg(i, '저장하는 중...');
+        try { await rtApi('PATCH', '/api/realestate/complexes/' + encodeURIComponent(c.key), body); await rtLoad(); }
+        catch (e) { rtCardMsg(i, '저장 실패: ' + e.message, true); }
+    }
+    async function rtDelete(i) {
+        const c = rtData.complexes[i];
+        if (!confirm(`${c.name}을(를) 추적 목록에서 뺄까요? (저장된 실거래와 매물 기록은 남습니다)`)) return;
+        try { await rtApi('DELETE', '/api/realestate/complexes/' + encodeURIComponent(c.key)); await rtLoad(); }
+        catch (e) { rtCardMsg(i, '삭제 실패: ' + e.message, true); }
+    }
+    async function rtCollect(i) {
+        const c = rtData.complexes[i];
+        if (!confirm(`${c.name} 매물을 지금 네이버에서 수집할까요? (오늘 남은 ${rtData.manual.left}회 중 1회 사용)`)) return;
+        try { await rtApi('POST', '/api/realestate/complexes/' + encodeURIComponent(c.key) + '/collect'); rtCardMsg(i, '수집을 시작했습니다(1분 안팎)'); setTimeout(() => rtLoad(), 3000); }
+        catch (e) { rtCardMsg(i, '시작 실패: ' + e.message, true); }
+    }
+    async function rtBackfill(i) {
+        const c = rtData.complexes[i];
+        try { await rtApi('POST', '/api/realestate/complexes/' + encodeURIComponent(c.key) + '/backfill'); await rtLoad(); }
+        catch (e) { rtCardMsg(i, '시작 실패: ' + e.message, true); }
+    }
+
     function switchTab(tabName, programmatic) {
         document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
         document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
@@ -3441,6 +3765,7 @@
         fsShowPct(document.getElementById('tab-' + tabName)); fsApplyCharts(document.getElementById('tab-' + tabName));
         if (tabName === 'mview') loadMview();
         if (tabName === 'rview') loadMview('realestate');
+        if (tabName === 'rtrack') rtLoad();
         if (tabName === 'wreview') loadWreview();
         if (tabName === 'calendar') {
             if (!calLoaded) { calLoaded = true; initCalendar(); }

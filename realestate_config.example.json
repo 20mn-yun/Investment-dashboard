@@ -1,0 +1,18 @@
+{
+  "baselines": {
+    "all_time": {"label": "역사적 최고가", "from": "2006-01", "to": null},
+    "period": {"label": "2026년(1~9월)", "from": "2026-01", "to": "2026-09"},
+    "prev_peak": {"label": "21~22년 전고점", "from": "2021-01", "to": "2022-06"}
+  },
+  "discounts": [0.10, 0.15],
+  "peak_window_days": 30,
+  "peak_window_fallback_days": 60,
+  "peak_window_min_trades": 3,
+  "alert_basis": "avg",
+  "exclude_direct_deals": true,
+  "listing_poll_minutes": 60,
+  "tenant_keywords": ["세안고", "세 안고", "전세안고", "전세 안고", "전세끼고", "전세 끼고", "갭", "세끼고", "세 끼고", "세낀", "세 낀", "전세승계"],
+  "movein_keywords": ["입주가능", "입주 가능", "입주협의", "입주 협의", "입주매매", "입주 매매", "입주 갭", "입주갭", "입주고", "즉시입주", "즉시 입주", "실입주"],
+  "low_floor_max": 3,
+  "complexes": []
+}

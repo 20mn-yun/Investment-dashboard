@@ -24,6 +24,7 @@ import stock_profile
 import stock_notes
 import market_views
 import weekly_review
+import realestate_tracker
 import stock_reports
 import ai_budget
 import earnings_calls
@@ -2316,6 +2317,54 @@ def market_views_save_api():
 @app.route("/api/market-views", methods=["DELETE"])
 def market_views_delete_api():
     return jsonify({"ok": True, "removed": market_views.delete(request.args.get("id", ""))})
+
+
+def _re_call(fn, *args):
+    try:
+        return jsonify({"ok": True, **fn(*args)})
+    except realestate_tracker.TrackerError as e:
+        return jsonify({"ok": False, "error": str(e)}), e.status
+
+
+def _re_guard():
+    if not _is_private_ip(request.remote_addr):
+        return jsonify({"ok": False, "error": "forbidden"}), 403
+    return None
+
+
+@app.route("/api/realestate/tracker", methods=["GET"])
+def realestate_tracker_api():
+    return _re_call(realestate_tracker.tracker_payload, request.args.get("refresh") == "1")
+
+
+@app.route("/api/realestate/complexes/preview", methods=["POST"])
+def realestate_preview_api():
+    return _re_guard() or _re_call(lambda: {"item": realestate_tracker.preview((request.get_json(silent=True) or {}).get("url"))})
+
+
+@app.route("/api/realestate/complexes", methods=["POST"])
+def realestate_add_api():
+    return _re_guard() or _re_call(realestate_tracker.add_complex, request.get_json(silent=True))
+
+
+@app.route("/api/realestate/complexes/<key>", methods=["PATCH"])
+def realestate_update_api(key):
+    return _re_guard() or _re_call(realestate_tracker.update_complex, key, request.get_json(silent=True))
+
+
+@app.route("/api/realestate/complexes/<key>", methods=["DELETE"])
+def realestate_delete_api(key):
+    return _re_guard() or _re_call(realestate_tracker.delete_complex, key)
+
+
+@app.route("/api/realestate/complexes/<key>/collect", methods=["POST"])
+def realestate_collect_api(key):
+    return _re_guard() or _re_call(realestate_tracker.collect_now, key)
+
+
+@app.route("/api/realestate/complexes/<key>/backfill", methods=["POST"])
+def realestate_backfill_api(key):
+    return _re_guard() or _re_call(realestate_tracker.backfill_for, key)
 
 
 # ===== 주간 복기 (weekly_review) =====

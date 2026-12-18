@@ -97,3 +97,9 @@ logs/
 
 # 잠정실적 추출 공유 캐시 (공시 요약·텔레그램 공용)
 cache/earnings_extract/
+
+# 부동산 매물 추적 개인설정 (후보 단지 목록, public repo: 절대 커밋 금지). 본보기는 realestate_config.example.json
+realestate_config.json
+
+# 부동산 매물 수집 전용 가상환경 (playwright). 만드는 법은 docs/RESTORE.md
+.venv-realestate/
