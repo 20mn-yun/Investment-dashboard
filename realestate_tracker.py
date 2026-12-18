@@ -341,6 +341,16 @@ def _clean_filters(f):
     return {"min_floor": mf, "exclude_dongs": sorted(set(dongs))}
 
 
+def sorted_areas(areas):
+    """단지 안의 평형을 전용면적 오름차순으로. 설정 순서와 상관없이 표·시트·MCP 순서를 맞춘다."""
+    def k(a):
+        try:
+            return (float(a.get("excl_min")), float(a.get("excl_max") or 0), str(a.get("label")))
+        except (TypeError, ValueError):
+            return (float("inf"), 0.0, str(a.get("label")))
+    return sorted(areas or [], key=k)
+
+
 def _pick_areas(options, labels):
     labels = [str(x) for x in (labels or [])]
     by = {o["label"]: o for o in options}
@@ -349,7 +359,7 @@ def _pick_areas(options, labels):
         raise TrackerError(f"없는 평형: {', '.join(bad)}")
     if not labels:
         raise TrackerError("평형을 하나 이상 골라 주세요")
-    return [{"label": by[x]["label"], "excl_min": by[x]["excl_min"], "excl_max": by[x]["excl_max"]} for x in labels]
+    return sorted_areas([{"label": by[x]["label"], "excl_min": by[x]["excl_min"], "excl_max": by[x]["excl_max"]} for x in dict.fromkeys(labels)])
 
 
 def _pick_molit(lawd, umd, names):
@@ -628,7 +638,7 @@ def tracker_payload(refresh=False):
             "lawd_cd": cx.get("lawd_cd"), "gu_name": SEOUL_GU.get(cx.get("lawd_cd"), ""), "umd_cd": cx.get("umd_cd"),
             "address": cx.get("address"), "molit_names": cx.get("molit_names") or [],
             "molit_candidates": molit_candidates(cx["lawd_cd"], cx["umd_cd"]) if cx.get("umd_cd") and st["status"] == "ok" else None,
-            "areas": [str(a.get("label")) for a in cx.get("areas", [])],
+            "areas": [str(a.get("label")) for a in sorted_areas(cx.get("areas"))],
             "area_options": cx.get("area_options") or [dict(a, types=[]) for a in cx.get("areas", [])],
             "filters": cx.get("filters") or {"min_floor": None, "exclude_dongs": []},
             "trades_status": st, "listings_collected_at": lc.get("collected_at"), "added_at": cx.get("added_at"),
@@ -636,7 +646,7 @@ def tracker_payload(refresh=False):
             "kb_collected_at": kc.get("collected_at"), "kb_job": _job_state(f"kb-{key}"),
         })
         sareas = {str(a.get("label")): a for a in sc.get("areas", [])}
-        for area in cx.get("areas", []):
+        for area in sorted_areas(cx.get("areas")):
             label = str(area.get("label"))
             a = sareas.get(label) or {}
             target = a.get("target")
