@@ -1597,6 +1597,7 @@
         #tab-rtrack .rt-molit-list { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
         #tab-rtrack .rt-field input[type=text], #tab-rtrack .rt-field input[type=number] { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: var(--fs-md); }
         #tab-rtrack .rt-field input[type=number] { width: 5em; }
+        #tab-rtrack .rt-field input.rt-kbno { width: 16em; max-width: 100%; }
         #tab-rtrack .rt-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
         @media (max-width: 600px) { #tab-rtrack { --rt-c1: 6em; --rt-c2: 4.6em; } #tab-rtrack .rt-field { flex-direction: column; gap: 2px; } #tab-rtrack .rt-field > .rt-lab { flex: none; } }
         #tab-wreview .wr-rate { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
@@ -3550,6 +3551,12 @@
         const g = basis.status === 'ok' ? rtGrade(m.level) : '';
         return rtPx(`${rtTags(m)}${g}<span class="rt-amt">${rtEok(m.price)}</span>`, m.count_at_min > 1 ? `최저가 ${m.count_at_min}건` : '');
     }
+    function rtKbCell(k) {
+        if (!k || k.mid == null) return '<span class="rt-none">-</span>';
+        const t = `KB ${k.type ? k.type + '타입' : '대표 타입'}${k.households ? ' ' + k.households + '세대' : ''} · 하한 ${rtEok(k.low)} · 상한 ${rtEok(k.high)}`;
+        return `<span title="${mvEsc(t)}">${rtPx(`<span class="rt-amt">${rtEok(k.mid)}</span>`, `${rtEok(k.low).replace('억', '')}~${rtEok(k.high)}`)}</span>`;
+    }
+    function rtDot(d) { return d ? d.slice(0, 10).replace(/-/g, '.') : ''; }
     function rtAvgCell(a) {
         if (!a || a.status !== 'ok') return '<span class="rt-none">거래 부족</span>';
         return rtPx(`<span class="rt-amt">${rtEok(a.avg)}</span>`, `${a.count}건`);
@@ -3568,7 +3575,7 @@
             rtData = d;
             rtRender();
             rtRenderManage();
-            const busy = d.manual.running || d.complexes.some(c => c.trades_status && c.trades_status.status === 'collecting');
+            const busy = d.manual.running || d.complexes.some(c => (c.trades_status && c.trades_status.status === 'collecting') || (c.kb_job && c.kb_job.running));
             if (busy && document.getElementById('tab-rtrack').classList.contains('active')) rtTimer = setTimeout(() => rtLoad(), 15000);
         } catch (e) {
             body.innerHTML = `<div class="rt-msg err">불러오지 못했습니다: ${mvEsc(e.message)} <button class="rt-btn" onclick="rtLoad()">다시 시도</button></div>`;
@@ -3582,7 +3589,7 @@
             return;
         }
         const L = d.labels || {}, py = rtLabelYear(L.period || '2026년'), pp = rtLabelYear(L.prev_peak || '21~22년').replace(/전고점/, '').trim();
-        const head = `<thead><tr><th class="rt-s1" rowspan="2">단지</th><th class="rt-s2" rowspan="2">평형</th>` +
+        const head = `<thead><tr><th class="rt-s1" rowspan="2">단지</th><th class="rt-s2" rowspan="2">평형</th><th class="rt-r" rowspan="2">KB시세<br>일반가</th>` +
             `<th class="rt-grp" colspan="3">기준: ${mvEsc(L.period || '')} 고점 평균가</th><th class="rt-grp" colspan="4">현재 매물</th>` +
             `<th class="rt-grp" colspan="4">참고: ${mvEsc(py)} 최고가</th><th class="rt-grp" colspan="2">참고: 역사적</th>` +
             `<th class="rt-grp" colspan="4">참고: ${mvEsc(pp)}</th><th class="rt-grp" colspan="3">기타</th></tr><tr>` +
@@ -3602,6 +3609,7 @@
                 `<span class="rt-amt">${l.count_tenant} / ${l.count_normal}</span>`;
             const tr = `<tr class="rt-row${open ? ' open' : ''}" data-i="${i}" onclick="rtToggle(${i})">` +
                 `<td class="rt-s1 rt-key" title="${mvEsc(r.name)}"><span class="rt-nm">${mvEsc(r.name)}</span></td><td class="rt-s2">${mvEsc(r.area_name)}</td>` +
+                `<td>${rtKbCell(r.kb)}</td>` +
                 `<td>${basis}</td><td>${b.status === 'ok' ? rtEok(b.d10) : '-'}</td><td>${b.status === 'ok' ? rtEok(b.d15) : '-'}</td>` +
                 `<td>${rtMinCell(l.min_tenant, b)}</td><td>${rtMinCell(l.min_normal, b)}</td><td>${rtPct(l.pct_avg)}</td><td>${cnt}</td>` +
                 `<td>${pm ? rtTradeCell(pm, true) : '<span class="rt-none">-</span>'}</td><td>${pm ? rtEok(pm.d10) : '-'}</td><td>${pm ? rtEok(pm.d15) : '-'}</td><td>${rtPct(pm ? pm.pct : null)}</td>` +
@@ -3611,7 +3619,9 @@
                 `<td>${rtTime(r.trades_fetched_at)}</td><td>${rtTime(r.listings_collected_at)}</td></tr>`;
             return tr + (open ? rtDetailRow(r) : '');
         }).join('');
-        body.innerHTML = `<div class="rt-wrap"><table class="rt-table">${head}<tbody>${rows}</tbody></table></div>` +
+        const kbDates = (d.kb_price_dates || []).map(rtDot);
+        body.innerHTML = `<div class="rt-msg">KB시세 기준일 ${kbDates.length ? kbDates.join(', ') : '-'} <span class="rt-dim">(KB부동산 일반가, 아래 줄은 하한~상한)</span></div>` +
+            `<div class="rt-wrap"><table class="rt-table">${head}<tbody>${rows}</tbody></table></div>` +
             `<div class="rt-msg">🟡 고점 평균가 -10% 이하 · 🔴 -15% 이하. 저층 = ${d.low_floor_max}층 이하 또는 '저'층 표기. 기준가 계산 ${rtTime(d.summary_generated_at)}</div>`;
         let w = 0;
         body.querySelectorAll('.rt-table td.rt-s1 .rt-nm').forEach(n => { w = Math.max(w, n.offsetWidth); });
@@ -3642,7 +3652,7 @@
                 `<td><a href="${mvEsc(x.link)}" target="_blank" rel="noopener">열기</a></td></tr>`).join('') + '</tbody></table></div>'
             : '<div class="rt-msg">(매물 없음 — 아직 수집 전이거나 매물이 없습니다)</div>';
         const at = r.detail.avg_trades || {};
-        return `<tr class="rt-detail"><td colspan="22"><div class="rt-detail-in">` +
+        return `<tr class="rt-detail"><td colspan="23"><div class="rt-detail-in">` +
             `<div class="rt-sub">${mvEsc(r.name)} ${mvEsc(r.area_name)} — 현재 매물 ${ls.length}건 (가격순)</div>${lt}` +
             `<div class="rt-sub">최근 실거래 10건</div>${rtTradeTable(r.detail.recent_trades)}` +
             `<div class="rt-sub">${mvEsc((rtData.labels || {}).period || '')} 고점 평균가에 들어간 거래</div>${rtTradeTable(at.period)}` +
@@ -3744,6 +3754,9 @@
                     (c.molit_names.length ? '' : '<div class="rt-msg err">국토부 단지명이 없어 기준가를 계산하지 못합니다</div>') +
                     `<div class="rt-field"><span class="rt-lab">평형</span><span class="rt-val">${rtChecks('rt-mg-area', rtAreaOpts(c.area_options), c.areas)}</span></div>` +
                     `<div class="rt-field"><span class="rt-lab">국토부 단지명</span><span class="rt-val">${molit}</span></div>` +
+                    `<div class="rt-field"><span class="rt-lab">KB 단지 번호</span><span class="rt-val"><input type="text" class="rt-kbno" value="${mvEsc(c.kb_complex_no || '')}" placeholder="번호 또는 kbland.kr/c/번호 주소">` +
+                    (c.kb_url ? `<a href="${mvEsc(c.kb_url)}" target="_blank" rel="noopener">KB에서 보기</a>` : '') +
+                    `<span class="rt-dim">${c.kb_job && c.kb_job.running ? 'KB시세 받는 중' : (c.kb_collected_at ? 'KB시세 ' + rtTime(c.kb_collected_at) : (c.kb_complex_no ? 'KB시세 아직 없음' : '비어 있으면 매주 금요일 수집 때 자동으로 찾음'))}</span></span></div>` +
                     rtFilterFields(c.filters) +
                     `<div class="rt-actions"><button class="rt-btn" onclick="rtSave(${i})">저장</button>` +
                     `<button class="rt-btn" onclick="rtCollect(${i})"${m.left <= 0 || m.running ? ' disabled' : ''}>지금 수집 (남은 ${m.left}회)</button>` +
@@ -3752,7 +3765,7 @@
     }
     function rtCardMsg(i, text, err) { const m = document.getElementById('rt-mg-msg-' + i); if (m) { m.textContent = text; m.className = 'rt-msg' + (err ? ' err' : ''); } }
     async function rtSave(i) {
-        const c = rtData.complexes[i], card = document.getElementById('rt-mg-' + i), body = { areas: rtPicked(card, 'rt-mg-area'), filters: rtReadFilters(card) };
+        const c = rtData.complexes[i], card = document.getElementById('rt-mg-' + i), body = { areas: rtPicked(card, 'rt-mg-area'), filters: rtReadFilters(card), kb_complex_no: card.querySelector('.rt-kbno').value.trim() };
         if (c.molit_candidates) body.molit_names = rtPicked(card, 'rt-mg-molit');
         rtCardMsg(i, '저장하는 중...');
         try { await rtApi('PATCH', '/api/realestate/complexes/' + encodeURIComponent(c.key), body); await rtLoad(); }

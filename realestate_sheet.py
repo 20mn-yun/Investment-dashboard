@@ -68,9 +68,10 @@ def _info_row(payload, title):
     return [f"부동산 매물 추적 — {title}", f"갱신 {datetime.now().strftime('%Y-%m-%d %H:%M')}", note]
 
 
-BASIS_GROUPS = [("", 2), ("기준: 고점 평균가", 6), ("현재 매물", 13), ("참고: 2026년 최고가", 6), ("참고: 역사적", 4),
+BASIS_GROUPS = [("", 2), ("KB시세", 4), ("기준: 고점 평균가", 6), ("현재 매물", 13), ("참고: 2026년 최고가", 6), ("참고: 역사적", 4),
                 ("참고: 21~22년", 6), ("기타", 4)]
 BASIS_HEAD = ["단지", "평형",
+              "KB 일반가(억)", "KB 하한가(억)", "KB 상한가(억)", "KB 시세기준일",
               "고점 평균가(억)", "건수", "기간(일)", "기본선 -10%(억)", "목표가 -15%(억)", "기준 상태",
               "세 낀 최저가(억)", "세 낀 등급", "세 낀 딱지", "세 낀 최저가 매물 수",
               "일반 최저가(억)", "일반 등급", "일반 딱지", "일반 최저가 매물 수",
@@ -95,12 +96,13 @@ def basis_rows(payload):
         grow += [name] + [""] * (n - 1)
     rows = [_info_row(payload, "기준가표"), grow, BASIS_HEAD]
     for r in payload["rows"]:
-        b, l, pm = r["basis"], r["listings"], r.get("period_max") or {}
+        b, l, pm, kb = r["basis"], r["listings"], r.get("period_max") or {}, r.get("kb") or {}
         ok = b["status"] == "ok"
         mt, mn = l.get("min_tenant"), l.get("min_normal")
         at, pp = r["all_time"], r["prev_peak"]
         rows.append([
             r["name"], r["area_name"],
+            eok(kb.get("mid")), eok(kb.get("low")), eok(kb.get("high")), kb.get("price_date"),
             eok(b.get("avg")), b.get("count") if ok else None, b.get("window_days") if ok else None, eok(b.get("d10")), eok(b.get("d15")),
             "정상" if ok else f"기준 없음({b.get('reason') or ''})",
             eok(mt["price"]) if mt else None, grade_text(mt["level"], ok) if mt else "", _tags(mt), mt["count_at_min"] if mt else None,

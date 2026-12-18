@@ -73,7 +73,7 @@ launchd 에서 Drive(`~/Library/CloudStorage`)를 쓰려면 시스템 설정 > �
 - 등록: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<이름>.plist`
 - plist 를 고친 뒤 반영: `launchctl bootout gui/$(id -u)/<라벨>` 후 다시 `bootstrap` (`kickstart` 로는 plist 변경이 반영되지 않음)
 - 확인: `launchctl list | grep com.yun`
-- 부동산 두 작업(`com.yun.realestate-trades`, `com.yun.realestate-listings`)은 `scripts/realestate_*_daily.sh` 를 부른다. 매물 쪽은 1번의 `.venv-realestate` 와 Google Chrome 이 있어야 하고, 로그인한 화면 세션(Aqua)에서만 돈다. 자세한 것은 `docs/REALESTATE.md`
+- 부동산 작업(`com.yun.realestate-trades`, `com.yun.realestate-listings`, `com.yun.realestate-kb`)은 `scripts/realestate_*_daily.sh`·`scripts/realestate_kb_weekly.sh` 를 부른다. 매물 쪽은 1번의 `.venv-realestate` 와 Google Chrome 이 있어야 하고, 로그인한 화면 세션(Aqua)에서만 돈다. 자세한 것은 `docs/REALESTATE.md`
 
 ## 6. 전원·재부팅
 

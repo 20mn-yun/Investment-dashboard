@@ -25,11 +25,14 @@ CACHE_DIR = os.path.join(_BD, "cache")
 DB_PATH = os.path.join(CACHE_DIR, "realestate.db")
 SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_summary.json")
 LISTINGS_SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_listings_summary.json")
+KB_SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_kb_summary.json")
 MANUAL_RUNS_PATH = os.path.join(CACHE_DIR, "realestate_manual_runs.json")
 LOG_DIR = os.path.join(_BD, "logs")
 VENV_PY = os.path.join(_BD, ".venv-realestate", "bin", "python")
 LISTINGS_PY = os.path.join(_BD, "realestate_listings.py")
 TRADES_PY = os.path.join(_BD, "realestate_trades.py")
+KB_PY = os.path.join(_BD, "realestate_kb.py")
+KB_LINK = "https://kbland.kr/c/{}"
 ARTICLE_LINK = "https://fin.land.naver.com/articles/{}"
 COMPLEX_LINK = "https://fin.land.naver.com/complexes/{}"
 BACKFILL_FROM = "200601"
@@ -385,7 +388,8 @@ def add_complex(payload):
     if st["status"] in ("no_data", "interrupted", "failed"):
         started = start_backfill(cx["lawd_cd"])
     recompute_summary()
-    return {"complex": cx, "backfill_started": started, "trades_status": lawd_status(cx["lawd_cd"])}
+    kb_started = start_kb(cx["key"])
+    return {"complex": cx, "backfill_started": started, "kb_started": kb_started, "trades_status": lawd_status(cx["lawd_cd"])}
 
 
 def _find(cfg, key):
@@ -410,9 +414,21 @@ def update_complex(key, payload):
             if not umd:
                 raise TrackerError("이 단지는 법정동 코드가 없어 화면에서 단지명을 바꿀 수 없음(설정 파일에서 수정)")
             cx["molit_names"] = _pick_molit(cx["lawd_cd"], umd, payload.get("molit_names"))
+        kb_new = False
+        if "kb_complex_no" in payload:
+            import realestate_kb
+            no = realestate_kb.parse_kb_no(payload.get("kb_complex_no"))
+            if no is None:
+                raise TrackerError("KB 단지 번호는 숫자 또는 kbland.kr/c/번호 주소")
+            kb_new = bool(no) and no != str(cx.get("kb_complex_no") or "")
+            if no:
+                cx["kb_complex_no"] = no
+            else:
+                cx.pop("kb_complex_no", None)
         _save_config(cfg)
     recompute_summary()
-    return {"complex": cx}
+    kb_started = start_kb(key) if kb_new else False
+    return {"complex": cx, "kb_started": kb_started}
 
 
 def delete_complex(key):
@@ -505,6 +521,10 @@ def backfill_for(key):
     return {"started": start_backfill(cx["lawd_cd"]), "trades_status": lawd_status(cx["lawd_cd"])}
 
 
+def start_kb(key):
+    return _start_job(f"kb-{key}", [sys.executable, KB_PY, "--once", "--only", key], "realestate_kb_manual.log")
+
+
 def manual_runs():
     d = _read_json(MANUAL_RUNS_PATH, {})
     used = d.get("count", 0) if d.get("date") == date.today().isoformat() else 0
@@ -590,6 +610,7 @@ def tracker_payload(refresh=False):
     cfg = load_config()
     summ = _read_json(SUMMARY_PATH, {"complexes": []})
     lsum = _read_json(LISTINGS_SUMMARY_PATH, {"complexes": {}})
+    ksum = _read_json(KB_SUMMARY_PATH, {"complexes": {}})
     low_max = int(cfg.get("low_floor_max", 3))
     by_key = {c.get("key"): c for c in summ.get("complexes", [])}
     complexes, rows = [], []
@@ -597,6 +618,9 @@ def tracker_payload(refresh=False):
         key = cx.get("key")
         sc = by_key.get(key) or {}
         lc = (lsum.get("complexes") or {}).get(key) or {}
+        kc = (ksum.get("complexes") or {}).get(key) or {}
+        if str(kc.get("kb_complex_no") or "") != str(cx.get("kb_complex_no") or ""):
+            kc = {}
         st = lawd_status(cx.get("lawd_cd")) if cx.get("lawd_cd") else {"status": "no_data"}
         complexes.append({
             "key": key, "name": cx.get("name"), "naver_complex_no": cx.get("naver_complex_no"),
@@ -608,6 +632,8 @@ def tracker_payload(refresh=False):
             "area_options": cx.get("area_options") or [dict(a, types=[]) for a in cx.get("areas", [])],
             "filters": cx.get("filters") or {"min_floor": None, "exclude_dongs": []},
             "trades_status": st, "listings_collected_at": lc.get("collected_at"), "added_at": cx.get("added_at"),
+            "kb_complex_no": cx.get("kb_complex_no") or "", "kb_url": KB_LINK.format(cx["kb_complex_no"]) if cx.get("kb_complex_no") else None,
+            "kb_collected_at": kc.get("collected_at"), "kb_job": _job_state(f"kb-{key}"),
         })
         sareas = {str(a.get("label")): a for a in sc.get("areas", [])}
         for area in cx.get("areas", []):
@@ -639,6 +665,8 @@ def tracker_payload(refresh=False):
                 it["pct_avg"] = _pct(it["price"], avg)
                 it["pct_max"] = _pct(it["price"], pmax.get("amount"))
             recent = (a.get("recent_trades") or [None])[0]
+            ka = (kc.get("areas") or {}).get(label) or {}
+            krep = ka.get("rep") or {}
             rows.append({
                 "key": key, "name": cx.get("name"), "label": label, "area_name": f"전용 {label}㎡",
                 "basis": {"status": "ok" if avg else "none", "note": None if avg else "기준 없음",
@@ -658,6 +686,9 @@ def tracker_payload(refresh=False):
                              "avg": {k: v for k, v in _avg_block(all_time).items() if k != "trades"}},
                 "prev_peak": {"max": _trade(prev_max) if prev_max else None, "pct": _pct(min_all, prev_max.get("amount")),
                               "avg": {k: v for k, v in _avg_block(prev).items() if k != "trades"}, "pct_avg": _pct(min_all, prev_avg)},
+                "kb": {"mid": krep.get("mid"), "low": krep.get("low"), "high": krep.get("high"), "type": krep.get("type"),
+                       "households": krep.get("households"), "price_date": ka.get("price_date"), "base_date": ka.get("base_date"),
+                       "rule": ka.get("rule"), "types": ka.get("types") or [], "collected_at": kc.get("collected_at")} if krep else None,
                 "recent": _trade(recent), "trades_fetched_at": st.get("fetched_at"), "listings_collected_at": lc.get("collected_at"),
                 "detail": {"listings": listings, "recent_trades": [_trade(t) for t in a.get("recent_trades") or []],
                            "avg_trades": {"period": _avg_block(period)["trades"], "all_time": _avg_block(all_time)["trades"],
@@ -668,4 +699,5 @@ def tracker_payload(refresh=False):
         "labels": summ.get("baselines") or {k: v.get("label") for k, v in (cfg.get("baselines") or {}).items()},
         "peak_window": summ.get("peak_window"), "low_floor_max": low_max,
         "manual": manual_runs(), "complexes": complexes, "rows": rows,
+        "kb_price_dates": sorted({r["kb"]["price_date"] for r in rows if r.get("kb") and r["kb"].get("price_date")}, reverse=True),
     }

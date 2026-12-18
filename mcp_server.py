@@ -947,6 +947,7 @@ def _re_trade(t):
 def get_realestate_tracker(complex: str = "") -> dict:
     """부동산 매물 추적(읽기 전용). 단지·평형별 기준가(2026년 1~9월 고점 평균가와 -10%·-15%, 참고값: 2026년 최고가·역사적·21~22년 전고점),
     세 낀/일반 매물 최저가와 등급(🟡 -10% 이하·🔴 -15% 이하), 등급에 걸린 매물 목록, 실거래·매물 갱신 시각.
+    KB시세(일반가·하한·상한, 대표 타입=시세가 있는 타입 중 세대수 최다, 시세기준일)도 준다.
     complex(단지명 일부 또는 네이버 단지 번호)를 주면 그 단지의 현재 매물 전체(가격순)도 준다. 금액은 억 단위 문자열."""
     require_allowed_email()
     d, err = _api("/api/realestate/tracker", timeout=30)
@@ -963,10 +964,13 @@ def get_realestate_tracker(complex: str = "") -> dict:
     for r in d.get("rows") or []:
         if keys is not None and r["key"] not in keys:
             continue
-        b, l, pm, at, pp = r["basis"], r["listings"], r.get("period_max") or {}, r["all_time"], r["prev_peak"]
+        b, l, pm, at, pp, kb = r["basis"], r["listings"], r.get("period_max") or {}, r["all_time"], r["prev_peak"], r.get("kb") or {}
         ls = r["detail"]["listings"]
         item = {
             "complex": r["name"], "area": r["area_name"],
+            "kb": {"general": _re_eok(kb.get("mid")), "low": _re_eok(kb.get("low")), "high": _re_eok(kb.get("high")),
+                   "type": kb.get("type"), "households": kb.get("households"), "price_date": kb.get("price_date"),
+                   "base_date": kb.get("base_date")} if kb else None,
             "basis": {"status": b["status"], "note": b.get("note"), "reason": b.get("reason"), "peak_avg": _re_eok(b.get("avg")),
                       "trades": b.get("count"), "window_days": b.get("window_days"), "minus10": _re_eok(b.get("d10")), "minus15": _re_eok(b.get("d15"))},
             "reference": {
@@ -990,7 +994,9 @@ def get_realestate_tracker(complex: str = "") -> dict:
             "check_needed_means": "입주 가능 표기 있음 — 임대차 확인 필요", "low_floor_max": d.get("low_floor_max"),
             "complexes": [{"name": c.get("name"), "naver_complex_no": c.get("naver_complex_no"), "gu": c.get("gu_name"),
                            "trades_status": (c.get("trades_status") or {}).get("status"), "molit_names": c.get("molit_names"),
-                           "listings_updated_at": c.get("listings_collected_at")} for c in cxs if keys is None or c["key"] in keys],
+                           "listings_updated_at": c.get("listings_collected_at"), "kb_complex_no": c.get("kb_complex_no") or None,
+                           "kb_updated_at": c.get("kb_collected_at")} for c in cxs if keys is None or c["key"] in keys],
+            "kb_price_dates": d.get("kb_price_dates"),
             "rows": rows}
     while len(json.dumps(out, ensure_ascii=False)) > RESP_MAX:
         longest = max(rows, key=lambda x: len(x.get("listings") or x["graded_listings"]), default=None)
@@ -1125,6 +1131,7 @@ LOG_FILES = {
     "earnings_backfill": os.path.join(LOG_DIR, "earnings_backfill.log"),
     "realestate_trades": os.path.join(LOG_DIR, "realestate_trades.log"),
     "realestate_listings": os.path.join(LOG_DIR, "realestate_listings.log"),
+    "realestate_kb": os.path.join(LOG_DIR, "realestate_kb.log"),
 }
 for _m in ("us", "kr", "jp", "eu"):
     LOG_FILES[f"batch_{_m}"] = os.path.join(_CACHE, f"batch_top_gainers_{_m}.log")
