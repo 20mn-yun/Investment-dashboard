@@ -45,6 +45,7 @@ REQ_INTERVAL = 1.2
 REQ_JITTER = 1.0
 LAUNCH_WAITS = (0, 120, 300)
 FAIL_ALERT_HOURS = 6
+BLOCK_STATUSES = (403, 429)
 LEVEL_ICON = {1: "🟡", 2: "🔴"}
 
 FETCH_JS = """async (p) => {
@@ -59,6 +60,10 @@ FETCH_JS = """async (p) => {
 
 class CollectError(Exception):
     pass
+
+
+class BlockedError(CollectError):
+    """차단·제한 응답(403·429). 재시도하지 않고 회차 전체를 멈춘다."""
 
 
 def load_config():
@@ -133,6 +138,8 @@ class FinLand:
         self._pw = sync_playwright().start()
         try:
             self._open()
+        except BlockedError:
+            raise
         except CollectError as e:
             print(f"  {e} — 브라우저를 다시 띄워 한 번 재시도", flush=True)
             self._open()
@@ -178,6 +185,8 @@ class FinLand:
         except Exception as e:
             raise CollectError(f"홈 로드 실패: {type(e).__name__}: {str(e).splitlines()[0][:120]}")
         status = resp.status if resp else None
+        if status in BLOCK_STATUSES:
+            raise BlockedError(f"홈 로드 차단 응답: HTTP {status}")
         if status != 200 or "fin.land.naver.com" not in self._page.url:
             raise CollectError(f"홈 로드 실패: HTTP {status} {self._page.url[:80]}")
 
@@ -194,6 +203,8 @@ class FinLand:
             r = self._page.evaluate(FETCH_JS, {"url": url, "body": body})
         except Exception as e:
             r = {"status": -1, "text": f"{type(e).__name__}: {str(e)[:120]}"}
+        if r["status"] in BLOCK_STATUSES:
+            raise BlockedError(f"{url.split('?')[0]} 차단 응답 HTTP {r['status']}: {' '.join(r['text'][:160].split())}")
         if r["status"] != 200:
             if _retried:
                 raise CollectError(f"{url.split('?')[0]} HTTP {r['status']}: {' '.join(r['text'][:160].split())}")
@@ -672,6 +683,7 @@ def run(dry=False, only=None):
     t0 = time.time()
     now = datetime.now().isoformat(timespec="seconds")
     results = {}
+    skipped, stop = [], None
     code = 0
     con = connect()
     try:
@@ -681,14 +693,18 @@ def run(dry=False, only=None):
                 try:
                     raw = fl.sale_articles(cx["naver_complex_no"], fl.target_pyeong_types(cx))
                 except CollectError as e:
-                    print(f"[{cx['name']}] 수집 실패: {e}", flush=True)
-                    fail_alert(f"{cx['name']} {e}", state, dry)
+                    blocked = isinstance(e, BlockedError)
+                    print(f"[{cx['name']}] 수집 실패{'(차단 — 회차 중단)' if blocked else '(이 단지만 건너뜀)'}: {e}", flush=True)
                     if not dry:
                         with con:
                             con.execute("INSERT INTO listing_runs (run_at, complex_key, status, requests, seconds, message) VALUES (?,?,?,?,?,?)",
-                                        (now, cx["key"], "fail", fl.requests - r0, round(time.time() - c0, 1), str(e)[:300]))
+                                        (now, cx["key"], "blocked" if blocked else "fail", fl.requests - r0, round(time.time() - c0, 1), str(e)[:300]))
                     code = 1
-                    break
+                    if blocked:
+                        stop = f"{cx['name']} {e}"
+                        break
+                    skipped.append((cx["name"], str(e)))
+                    continue
                 units, by_article = _existing_units(con, cx["key"])
                 groups = merge_units([parse_group(it, keywords, movein) for it in raw], by_article, low_max)
                 first = not state["initialized"].get(cx["key"]) and not units
@@ -723,6 +739,11 @@ def run(dry=False, only=None):
                                 (now, cx["key"], "ok", len(judged), results[cx["key"]]["requests"], results[cx["key"]]["seconds"],
                                  f"first={first} alerts={len(to_alert)} gone={gone}"))
             total_requests = fl.requests
+        gone_list = "; ".join(f"{n}: {m}" for n, m in skipped)
+        if stop:
+            fail_alert(f"차단 응답으로 회차 중단 — {stop}" + (f" / 앞서 건너뛴 단지 {len(skipped)}곳 — {gone_list}" if skipped else ""), state, dry)
+        elif skipped:
+            fail_alert(f"단지 {len(skipped)}곳 건너뜀(나머지 {len(results)}곳은 수집함) — {gone_list}", state, dry)
     except CollectError as e:
         print(f"수집 실패: {e}", flush=True)
         fail_alert(str(e), state, dry)

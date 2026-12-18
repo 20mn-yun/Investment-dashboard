@@ -1543,7 +1543,10 @@
         #tab-rtrack .rt-table th, #tab-rtrack .rt-table td { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 6px 8px; white-space: nowrap; text-align: right; color: var(--text); background: var(--bg); }
         #tab-rtrack .rt-table th { background: var(--bg-panel); color: var(--text-muted); font-weight: normal; text-align: center; }
         #tab-rtrack .rt-table th.rt-grp { color: var(--text); font-weight: bold; }
-        #tab-rtrack .rt-table .rt-s1 { position: sticky; left: 0; z-index: 2; min-width: var(--rt-c1); max-width: var(--rt-c1); width: var(--rt-c1); text-align: left; white-space: normal; }
+        #tab-rtrack .rt-table .rt-s1 { position: sticky; left: 0; z-index: 2; min-width: var(--rt-c1); max-width: var(--rt-c1); width: var(--rt-c1); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #tab-rtrack .rt-table td { vertical-align: top; }
+        #tab-rtrack .rt-table th.rt-r, #tab-rtrack table.rt-mini th.rt-r { text-align: right; }
+        #tab-rtrack .rt-aux { display: block; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.3; text-align: right; }
         #tab-rtrack .rt-table .rt-s2 { position: sticky; left: var(--rt-c1); z-index: 2; min-width: var(--rt-c2); width: var(--rt-c2); text-align: left; box-shadow: 2px 0 4px rgba(0,0,0,0.08); }
         #tab-rtrack .rt-table th.rt-s1, #tab-rtrack .rt-table th.rt-s2 { z-index: 3; background: var(--bg-panel); }
         #tab-rtrack .rt-table tr.rt-row { cursor: pointer; }
@@ -1584,8 +1587,14 @@
         #tab-rtrack .rt-card a { color: var(--accent); font-size: var(--fs-sm); }
         #tab-rtrack .rt-field { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; font-size: var(--fs-md); }
         #tab-rtrack .rt-field > .rt-lab { flex: 0 0 7em; color: var(--text-muted); padding-top: 2px; }
-        #tab-rtrack .rt-field > .rt-val { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+        #tab-rtrack .rt-field > .rt-val { flex: 1; min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; gap: 4px 14px; }
         #tab-rtrack .rt-field label { cursor: pointer; overflow-wrap: anywhere; }
+        #tab-rtrack details.rt-molit { flex: 1 1 100%; min-width: 0; }
+        #tab-rtrack details.rt-molit > summary { cursor: pointer; display: flex; align-items: baseline; gap: 6px; list-style: none; }
+        #tab-rtrack details.rt-molit > summary::-webkit-details-marker { display: none; }
+        #tab-rtrack details.rt-molit > summary .rt-molit-names { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #tab-rtrack details.rt-molit > summary .rt-dim { flex: none; color: var(--accent); }
+        #tab-rtrack .rt-molit-list { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
         #tab-rtrack .rt-field input[type=text], #tab-rtrack .rt-field input[type=number] { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: var(--fs-md); }
         #tab-rtrack .rt-field input[type=number] { width: 5em; }
         #tab-rtrack .rt-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
@@ -3517,7 +3526,7 @@
 
     const RT_DIR = { EE: '동', WW: '서', SS: '남', NN: '북', ES: '남동', WS: '남서', EN: '북동', WN: '북서', SE: '남동', SW: '남서', NE: '북동', NW: '북서' };
     const RT_CHECK = '입주 가능 표기 있음 — 임대차 확인 필요';
-    let rtData = null, rtOpenRows = {}, rtPrev = null, rtTimer = null, rtBusy = false;
+    let rtData = null, rtOpenRows = {}, rtMolitOpen = {}, rtPrev = null, rtTimer = null, rtBusy = false;
     function rtEok(v) { if (v == null) return '-'; let t = (Math.round(v / 100) / 100).toFixed(2); if (t.endsWith('0')) t = t.slice(0, -1); return t + '억'; }
     function rtYm(d) { return d ? d.slice(2, 4) + '.' + d.slice(5, 7) : ''; }
     function rtYmd(d) { return d ? d.slice(2, 4) + '.' + d.slice(5, 7) + '.' + d.slice(8, 10) : ''; }
@@ -3531,18 +3540,19 @@
         if (!m) return '';
         return (m.low ? '<span class="rt-tag">저층</span>' : '') + (m.check ? `<span class="rt-tag warn" title="${RT_CHECK}">확인 필요</span>` : '');
     }
+    function rtPx(main, aux) { return main + (aux ? `<span class="rt-aux">${aux}</span>` : ''); }
     function rtMinCell(m, basis) {
         if (!m) return '<span class="rt-none">-</span>';
         const g = basis.status === 'ok' ? rtGrade(m.level) : '';
-        return `${rtTags(m)}${m.count_at_min > 1 ? `<span class="rt-dim">${m.count_at_min}건</span> ` : ''}${g}<span class="rt-amt">${rtEok(m.price)}</span>`;
+        return rtPx(`${rtTags(m)}${g}<span class="rt-amt">${rtEok(m.price)}</span>`, m.count_at_min > 1 ? `최저가 ${m.count_at_min}건` : '');
     }
     function rtAvgCell(a) {
         if (!a || a.status !== 'ok') return '<span class="rt-none">거래 부족</span>';
-        return `<span class="rt-dim">(${a.count}건)</span> <span class="rt-amt">${rtEok(a.avg)}</span>`;
+        return rtPx(`<span class="rt-amt">${rtEok(a.avg)}</span>`, `${a.count}건`);
     }
     function rtTradeCell(t, withReg) {
         if (!t) return '<span class="rt-none">-</span>';
-        return `${withReg ? rtReg(t.registered) : ''}<span class="rt-dim">(${rtYm(t.date)})</span> <span class="rt-amt">${rtEok(t.amount)}</span>`;
+        return rtPx(`${withReg ? rtReg(t.registered) : ''}<span class="rt-amt">${rtEok(t.amount)}</span>`, rtYm(t.date));
     }
     async function rtLoad(refresh) {
         const body = document.getElementById('rt-body');
@@ -3572,33 +3582,36 @@
             `<th class="rt-grp" colspan="3">기준: ${mvEsc(L.period || '')} 고점 평균가</th><th class="rt-grp" colspan="4">현재 매물</th>` +
             `<th class="rt-grp" colspan="4">참고: ${mvEsc(py)} 최고가</th><th class="rt-grp" colspan="2">참고: 역사적</th>` +
             `<th class="rt-grp" colspan="4">참고: ${mvEsc(pp)}</th><th class="rt-grp" colspan="3">기타</th></tr><tr>` +
-            `<th>고점 평균가<br>(건수·기간)</th><th>기본선<br>-10%</th><th>목표가<br>-15%</th>` +
-            `<th>세 낀 매물<br>최저가</th><th>일반 매물<br>최저가</th><th>최저가의<br>고점 평균가 대비</th><th>매물 수<br>(세 낀/일반)</th>` +
-            `<th>최고가<br>(계약월)</th><th>-10%</th><th>-15%</th><th>최저가의<br>최고가 대비</th>` +
-            `<th>최고가<br>(계약월)</th><th>고점 평균가<br>(건수)</th>` +
-            `<th>전고점<br>(계약월)</th><th>전고점 대비<br>상승률</th><th>고점 평균가<br>(건수)</th><th>그 대비<br>상승률</th>` +
-            `<th>최근 실거래<br>(일자)</th><th>실거래<br>갱신</th><th>매물<br>갱신</th></tr></thead>`;
+            `<th class="rt-r">고점 평균가<br>(건수·기간)</th><th class="rt-r">기본선<br>-10%</th><th class="rt-r">목표가<br>-15%</th>` +
+            `<th class="rt-r">세 낀 매물<br>최저가</th><th class="rt-r">일반 매물<br>최저가</th><th>최저가의<br>고점 평균가 대비</th><th>매물 수<br>(세 낀/일반)</th>` +
+            `<th class="rt-r">최고가<br>(계약월)</th><th class="rt-r">-10%</th><th class="rt-r">-15%</th><th>최저가의<br>최고가 대비</th>` +
+            `<th class="rt-r">최고가<br>(계약월)</th><th class="rt-r">고점 평균가<br>(건수)</th>` +
+            `<th class="rt-r">전고점<br>(계약월)</th><th>전고점 대비<br>상승률</th><th class="rt-r">고점 평균가<br>(건수)</th><th>그 대비<br>상승률</th>` +
+            `<th class="rt-r">최근 실거래<br>(일자)</th><th>실거래<br>갱신</th><th>매물<br>갱신</th></tr></thead>`;
         const rows = d.rows.map((r, i) => {
             const id = r.key + '|' + r.label, b = r.basis, l = r.listings, pm = r.period_max, open = !!rtOpenRows[id];
             const basis = b.status === 'ok'
-                ? `<span class="rt-dim">(${b.count}건·${b.window_days}일)</span> <span class="rt-amt">${rtEok(b.avg)}</span>`
+                ? rtPx(`<span class="rt-amt">${rtEok(b.avg)}</span>`, `${b.count}건·${b.window_days}일`)
                 : `<span class="rt-none">기준 없음${b.reason ? ' (' + mvEsc(b.reason) + ')' : ''}</span>`;
             const cnt = (l.count_check ? `<span class="rt-tag warn" title="${RT_CHECK}">확인 필요 ${l.count_check}</span>` : '') +
                 (l.count_filtered ? `<span class="rt-dim" title="필터(최저 층·제외 동)로 뺀 매물">제외 ${l.count_filtered}</span> ` : '') +
                 `<span class="rt-amt">${l.count_tenant} / ${l.count_normal}</span>`;
             const tr = `<tr class="rt-row${open ? ' open' : ''}" data-i="${i}" onclick="rtToggle(${i})">` +
-                `<td class="rt-s1 rt-key">${mvEsc(r.name)}</td><td class="rt-s2">${mvEsc(r.area_name)}</td>` +
+                `<td class="rt-s1 rt-key" title="${mvEsc(r.name)}"><span class="rt-nm">${mvEsc(r.name)}</span></td><td class="rt-s2">${mvEsc(r.area_name)}</td>` +
                 `<td>${basis}</td><td>${b.status === 'ok' ? rtEok(b.d10) : '-'}</td><td>${b.status === 'ok' ? rtEok(b.d15) : '-'}</td>` +
                 `<td>${rtMinCell(l.min_tenant, b)}</td><td>${rtMinCell(l.min_normal, b)}</td><td>${rtPct(l.pct_avg)}</td><td>${cnt}</td>` +
                 `<td>${pm ? rtTradeCell(pm, true) : '<span class="rt-none">-</span>'}</td><td>${pm ? rtEok(pm.d10) : '-'}</td><td>${pm ? rtEok(pm.d15) : '-'}</td><td>${rtPct(pm ? pm.pct : null)}</td>` +
                 `<td>${rtTradeCell(r.all_time.max, false)}</td><td>${rtAvgCell(r.all_time.avg)}</td>` +
                 `<td>${rtTradeCell(r.prev_peak.max, false)}</td><td>${rtPct(r.prev_peak.pct)}</td><td>${rtAvgCell(r.prev_peak.avg)}</td><td>${rtPct(r.prev_peak.pct_avg)}</td>` +
-                `<td>${r.recent ? `<span class="rt-dim">(${rtYmd(r.recent.date)})</span> <span class="rt-amt">${rtEok(r.recent.amount)}</span>` : '-'}</td>` +
+                `<td>${r.recent ? rtPx(`<span class="rt-amt">${rtEok(r.recent.amount)}</span>`, rtYmd(r.recent.date)) : '-'}</td>` +
                 `<td>${rtTime(r.trades_fetched_at)}</td><td>${rtTime(r.listings_collected_at)}</td></tr>`;
             return tr + (open ? rtDetailRow(r) : '');
         }).join('');
         body.innerHTML = `<div class="rt-wrap"><table class="rt-table">${head}<tbody>${rows}</tbody></table></div>` +
             `<div class="rt-msg">🟡 고점 평균가 -10% 이하 · 🔴 -15% 이하. 저층 = ${d.low_floor_max}층 이하 또는 '저'층 표기. 기준가 계산 ${rtTime(d.summary_generated_at)}</div>`;
+        let w = 0;
+        body.querySelectorAll('.rt-table td.rt-s1 .rt-nm').forEach(n => { w = Math.max(w, n.offsetWidth); });
+        if (w) document.getElementById('tab-rtrack').style.setProperty('--rt-c1', Math.ceil(w + 18) + 'px');
     }
     function rtToggle(i) {
         const r = rtData.rows[i], id = r.key + '|' + r.label;
@@ -3607,7 +3620,7 @@
     }
     function rtTradeTable(list) {
         if (!list || !list.length) return '<div class="rt-msg">(없음)</div>';
-        return `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>계약일</th><th>단지명</th><th>동</th><th>층</th><th>전용</th><th>금액</th><th>등기</th></tr></thead><tbody>` +
+        return `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>계약일</th><th>단지명</th><th>동</th><th>층</th><th>전용</th><th class="rt-r">금액</th><th>등기</th></tr></thead><tbody>` +
             list.map(t => `<tr><td>${mvEsc(t.date)}</td><td class="l">${mvEsc(t.apt_nm || '')}</td><td>${mvEsc(t.dong || '-')}</td><td>${t.floor ?? '-'}</td>` +
                 `<td>${t.area != null ? Number(t.area).toFixed(2) : '-'}</td><td>${rtEok(t.amount)}</td>` +
                 `<td>${t.registered === true ? '등기' : (t.registered === false ? '<span class="rt-up">등기 전</span>' : '<span class="rt-none">정보 없음</span>')}</td></tr>`).join('') +
@@ -3615,9 +3628,9 @@
     }
     function rtDetailRow(r) {
         const ls = r.detail.listings || [];
-        const lt = ls.length ? `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>등급</th><th>호가</th><th>동</th><th>층</th><th>향</th><th>고점 평균가 대비</th><th>구분</th><th>저층</th><th>최초 등록<br>(묶음 기준)</th><th>중개</th><th>매물</th></tr></thead><tbody>` +
+        const lt = ls.length ? `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>등급</th><th class="rt-r">호가</th><th>동</th><th>층</th><th>향</th><th>고점 평균가 대비</th><th>구분</th><th>저층</th><th>최초 등록<br>(묶음 기준)</th><th>중개</th><th>매물</th></tr></thead><tbody>` +
             ls.map(x => `<tr class="${x.passes_filters ? '' : 'rt-filtered'}"><td>${r.basis.status === 'ok' ? rtGrade(x.level) : ''}</td>` +
-                `<td>${x.price_max && x.price_max !== x.price ? `<span class="rt-dim">최고 ${rtEok(x.price_max)}</span> ` : ''}<span class="rt-amt">${rtEok(x.price)}</span></td>` +
+                `<td>${rtPx(`<span class="rt-amt">${rtEok(x.price)}</span>`, x.price_max && x.price_max !== x.price ? `최고 ${rtEok(x.price_max)}` : '')}</td>` +
                 `<td>${mvEsc(x.dong || '-')}</td><td>${mvEsc(x.floor != null ? x.floor + '/' + (x.total_floor || '') : (x.floor_text || '-'))}</td><td>${mvEsc(rtDir(x.direction))}</td>` +
                 `<td>${rtPct(x.pct_avg)}</td>` +
                 `<td class="l">${x.tenant ? (x.check ? `세 낀 <span class="rt-tag warn">${RT_CHECK}</span>` : '세 낀') : '일반'}${x.passes_filters ? '' : ' <span class="rt-tag">필터 제외</span>'}</td>` +
@@ -3712,8 +3725,12 @@
         el.innerHTML = `<div class="rt-msg">지금 수집: 오늘 ${m.used}/${m.limit}회 사용${m.running ? ' · 수집 진행 중' : ''}${m.last && m.last.finished ? ` · 마지막 ${rtTime(m.last.finished)} (코드 ${m.last.rc})` : ''}</div>` +
             d.complexes.map((c, i) => {
                 const st = c.trades_status || {};
+                const checks = c.molit_candidates ? rtChecks('rt-mg-molit', rtMolitOpts(c.molit_candidates), c.molit_names) : '';
                 const molit = c.molit_candidates
-                    ? rtChecks('rt-mg-molit', rtMolitOpts(c.molit_candidates), c.molit_names)
+                    ? (c.molit_names.length
+                        ? `<details class="rt-molit" data-key="${mvEsc(c.key)}"${rtMolitOpen[c.key] ? ' open' : ''} ontoggle="rtMolitOpen[this.dataset.key] = this.open">` +
+                          `<summary title="${mvEsc(c.molit_names.join(', '))}"><span class="rt-molit-names">${mvEsc(c.molit_names.join(', '))}</span><span class="rt-dim">바꾸기</span></summary><div class="rt-molit-list">${checks}</div></details>`
+                        : checks)
                     : (c.molit_names.length ? mvEsc(c.molit_names.join(', ')) : `<span class="rt-dim">${st.status === 'collecting' ? '실거래 수집이 끝나면 고를 수 있습니다' : '실거래가 없어 고를 수 없습니다'}</span>`);
                 const resume = ['interrupted', 'failed', 'no_data'].includes(st.status) ? ` <button class="rt-btn" onclick="rtBackfill(${i})">실거래 수집 이어받기</button>` : '';
                 return `<div class="rt-card" id="rt-mg-${i}"><div class="rt-card-top"><span class="rt-card-name">${mvEsc(c.name)}</span>` +
