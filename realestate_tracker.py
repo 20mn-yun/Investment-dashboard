@@ -281,9 +281,8 @@ def _norm(s):
 
 
 def auto_molit(cands, name):
-    if len(cands) == 1 and _norm(cands[0]["apt_nm"]) == _norm(name):
-        return [cands[0]["apt_nm"]]
-    return []
+    same = [c["apt_nm"] for c in cands if _norm(c["apt_nm"]) == _norm(name)]
+    return same if len(same) == 1 else []
 
 
 def preview(url):
