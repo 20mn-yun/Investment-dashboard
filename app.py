@@ -44,6 +44,23 @@ import logging
 
 logger = logging.getLogger("app")
 
+
+class _HideLinkQuery(logging.Filter):
+    """접근 기록에서 /api/link/read 의 쿼리(읽은 주소)를 지운다."""
+    _pat = re.compile(r"(/api/link/read)\?[^ \"]*")
+
+    def filter(self, record):
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        if "/api/link/read?" in msg:
+            record.msg, record.args = self._pat.sub(r"\1?…", msg), ()
+        return True
+
+
+logging.getLogger("werkzeug").addFilter(_HideLinkQuery())
+
 app = Flask(__name__)
 
 if os.environ.get("TG_API_ID") and os.environ.get("TG_API_HASH"):
@@ -3946,6 +3963,84 @@ def youtube_transcript_api():
     out.update({"language": data["language"], "is_generated": data["is_generated"], "duration_sec": data["duration_sec"],
                 "total_chars": len(data["text"]), "offset": offset, "text": text, "next_offset": next_offset, "cached": cached})
     return jsonify(out)
+
+
+_LINK_CACHE = {}
+_LINK_CACHE_LOCK = threading.Lock()
+_LINK_CACHE_TTL = 1800
+_LINK_CACHE_MAX = 20
+_LINK_MAX_CHARS = 200000
+_LINK_PDF_PAGES = 100
+_LINK_CF_HEADERS = ("CF-Connecting-IP", "Cf-Ray", "Cf-Access-Jwt-Assertion", "X-Forwarded-For")
+
+
+def _link_local_only():
+    """맥미니 안에서 직접 부른 요청(MCP 서버)만 True. 터널 요청도 127.0.0.1 로 보이므로 Cloudflare 헤더가 있으면 거절."""
+    import ipaddress
+    try:
+        if not ipaddress.ip_address(request.remote_addr or "").is_loopback:
+            return False
+    except ValueError:
+        return False
+    return not any(request.headers.get(h) for h in _LINK_CF_HEADERS)
+
+
+def _link_cache_get(url):
+    now = time.time()
+    with _LINK_CACHE_LOCK:
+        for k in [k for k, v in _LINK_CACHE.items() if now - v[0] > _LINK_CACHE_TTL]:
+            del _LINK_CACHE[k]
+        hit = _LINK_CACHE.get(url)
+        return hit[1] if hit else None
+
+
+def _link_cache_put(url, res):
+    with _LINK_CACHE_LOCK:
+        _LINK_CACHE.pop(url, None)
+        _LINK_CACHE[url] = (time.time(), res)
+        while len(_LINK_CACHE) > _LINK_CACHE_MAX:
+            del _LINK_CACHE[min(_LINK_CACHE, key=lambda k: _LINK_CACHE[k][0])]
+
+
+@app.route("/api/link/read", methods=["GET"])
+def link_read_api():
+    """링크 본문 읽기 (MCP read_link). 루프백·Cloudflare 헤더 없음만 허용. max_chars 1000~40000, 남으면 next_offset. 같은 url 은 30분 보관."""
+    import link_reader
+    import youtube_transcript
+    from urllib.parse import urlparse
+    if not _link_local_only():
+        return jsonify({"ok": False, "error": "forbidden", "message": "맥미니 안에서만 부를 수 있음"}), 403
+    try:
+        offset = max(0, int(request.args.get("offset", "0") or 0))
+        max_chars = max(1000, min(40000, int(request.args.get("max_chars", "40000") or 40000)))
+    except ValueError:
+        return jsonify({"ok": False, "error": "bad_request", "message": "offset·max_chars 는 정수"}), 400
+    url = (request.args.get("url") or "").strip()
+    if not url:
+        return jsonify({"ok": False, "error": "bad_request", "message": "url 이 비어 있음"}), 400
+    host = (urlparse(url).hostname or "").lower()
+    if link_reader._kind_of(url) == "youtube":
+        print(f"[link-read] host={host} kind=youtube status=refused", flush=True)
+        return jsonify({"ok": False, "error": "use_youtube_tool", "kind": "youtube",
+                        "message": "유튜브는 get_youtube_transcript 도구를 쓰세요"}), 400
+    res = _link_cache_get(url)
+    cached = res is not None
+    if not cached:
+        res = link_reader.read(url, max_chars=_LINK_MAX_CHARS, pdf_max_pages=_LINK_PDF_PAGES, youtube=False)
+        if res["status"] != "failed":
+            _link_cache_put(url, res)
+    print(f"[link-read] host={host} kind={res['kind']} status={res['status']} chars={res['chars']} cached={cached}", flush=True)
+    if res["status"] == "failed":
+        if res["kind"] == "youtube":
+            return jsonify({"ok": False, "error": "use_youtube_tool", "kind": "youtube",
+                            "message": "유튜브는 get_youtube_transcript 도구를 쓰세요"}), 400
+        return jsonify({"ok": False, "error": "read_failed", "kind": res["kind"], "status": "failed", "title": res["title"],
+                        "final_url": res["final_url"], "reason": res["reason"], "message": res["reason"]}), 502
+    body = res["body"]
+    text, next_offset = youtube_transcript.slice_text(body, offset, max_chars)
+    return jsonify({"ok": True, "kind": res["kind"], "status": res["status"], "title": res["title"], "final_url": res["final_url"],
+                    "reason": res["reason"], "images": res.get("images", 0), "total_chars": len(body), "offset": offset, "text": text,
+                    "next_offset": next_offset, "truncated": res["truncated"], "cached": cached})
 
 
 @app.route("/youtube-transcript", methods=["GET"])

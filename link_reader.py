@@ -1,6 +1,8 @@
 """텔레그램 글 속 링크 하나를 열어 본문을 읽는다 (조회 전용, 로그인·쿠키·유료 우회 없음).
 
-read(url) → {"kind", "status", "title", "body", "final_url", "reason", "chars", "truncated", "summarized"}
+read(url, max_chars=20000, pdf_max_pages=30, youtube=True)
+  → {"kind", "status", "title", "body", "final_url", "reason", "chars", "truncated", "summarized", "images"}
+  images = 네이버 블로그 본문(.se-main-container) 사진 수, 다른 종류는 0. youtube=False 면 유튜브 주소(리다이렉트 포함)를 읽지 않는다.
   kind   = article | pdf | naver_blog | youtube | unsupported
   status = ok | partial | failed
 어떤 경우에도 예외를 밖으로 던지지 않는다. 텔레그램·tg_inbox 를 import 하지 않는다.
@@ -24,12 +26,13 @@ TIMEOUT = 15
 MAX_BYTES = 10 * 1024 * 1024
 MAX_REDIRECTS = 10
 MAX_CHARS = 20000
-TRUNC_MARK = "\n\n…(본문이 길어 20,000자에서 자름)"
+TRUNC_MARK = "\n\n…(본문이 길어 {:,}자에서 자름)"
 PDF_MAX_PAGES = 30
 PDF_MIN_CHARS = 200
 YT_SUMMARY_MIN = 3000
 YT_INPUT_MAX = 120000
 YT_FALLBACK_MARK = "[요약 실패, 자막 원문]"
+NO_YOUTUBE = "유튜브 주소는 읽지 않음(get_youtube_transcript 도구를 쓰세요)"
 X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com"}
 NAVER_BLOG_HOSTS = {"blog.naver.com", "m.blog.naver.com"}
 YT_HOSTS = {"youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "youtube-nocookie.com"}
@@ -50,13 +53,13 @@ YT_PROMPT = """아래는 유튜브 영상 「{title}」({channel}, 길이 {durat
 {transcript}"""
 
 
-def _result(kind, status, title="", body="", final_url="", reason="", summarized=False):
+def _result(kind, status, title="", body="", final_url="", reason="", summarized=False, max_chars=MAX_CHARS, images=0):
     body = (body or "").strip()
-    truncated = len(body) > MAX_CHARS
+    truncated = len(body) > max_chars
     if truncated:
-        body = body[:MAX_CHARS] + TRUNC_MARK
+        body = body[:max_chars] + TRUNC_MARK.format(max_chars)
     return {"kind": kind, "status": status, "title": (title or "").strip(), "body": body, "final_url": final_url or "",
-            "reason": reason or "", "chars": len(body), "truncated": truncated, "summarized": summarized}
+            "reason": reason or "", "chars": len(body), "truncated": truncated, "summarized": summarized, "images": images}
 
 
 def _host(url):
@@ -181,26 +184,26 @@ def _is_pdf(r, content):
     return "pdf" in (r.headers.get("Content-Type") or "").lower() or content[:5].startswith(b"%PDF")
 
 
-def _read_pdf(content, final_url):
+def _read_pdf(content, final_url, max_chars=MAX_CHARS, pdf_max_pages=PDF_MAX_PAGES):
     try:
         import pdfplumber
         parts, title = [], ""
         with pdfplumber.open(io.BytesIO(content)) as pdf:
             title = str((pdf.metadata or {}).get("Title") or "").strip()
-            for page in pdf.pages[:PDF_MAX_PAGES]:
+            for page in pdf.pages[:pdf_max_pages]:
                 parts.append(page.extract_text() or "")
         text = "\n".join(p for p in parts if p.strip())
     except Exception as e:
-        return _result("pdf", "failed", final_url=final_url, reason=f"PDF 읽기 실패({type(e).__name__})")
+        return _result("pdf", "failed", final_url=final_url, reason=f"PDF 읽기 실패({type(e).__name__})", max_chars=max_chars)
     title = title or urlparse(final_url).path.rsplit("/", 1)[-1]
     if len(text.strip()) < PDF_MIN_CHARS:
-        return _result("pdf", "failed", title=title, final_url=final_url, reason=f"PDF 글자가 {PDF_MIN_CHARS}자 미만(스캔 이미지일 수 있음)")
-    return _result("pdf", "ok", title=title, body=text, final_url=final_url)
+        return _result("pdf", "failed", title=title, final_url=final_url, reason=f"PDF 글자가 {PDF_MIN_CHARS}자 미만(스캔 이미지일 수 있음)", max_chars=max_chars)
+    return _result("pdf", "ok", title=title, body=text, final_url=final_url, max_chars=max_chars)
 
 
-def _read_article(r, content, final_url):
+def _read_article(r, content, final_url, max_chars=MAX_CHARS):
     if r.status_code != 200:
-        return _result("article", "failed", final_url=final_url, reason=f"HTTP {r.status_code}(접속 차단 또는 로그인·구독 필요)")
+        return _result("article", "failed", final_url=final_url, reason=f"HTTP {r.status_code}(접속 차단 또는 로그인·구독 필요)", max_chars=max_chars)
     html = _decode(content, r.headers.get("Content-Type"))
     soup = BeautifulSoup(html, "lxml")
     og_title = _meta(soup, "og:title")
@@ -213,11 +216,11 @@ def _read_article(r, content, final_url):
         if key and key not in _norm(body):
             body, reason = "", "추출 본문이 소개 문구와 맞지 않아 버림(사이드바 의심)"
     if body:
-        return _result("article", "ok", title=title, body=body, final_url=final_url)
+        return _result("article", "ok", title=title, body=body, final_url=final_url, max_chars=max_chars)
     if og_title or og_desc:
         return _result("article", "partial", title=title, body=og_desc, final_url=final_url,
-                       reason=reason or "본문 추출 실패, 제목·소개 문구만")
-    return _result("article", "failed", title=title, final_url=final_url, reason=reason or "본문을 찾지 못함(자바스크립트 페이지일 수 있음)")
+                       reason=reason or "본문 추출 실패, 제목·소개 문구만", max_chars=max_chars)
+    return _result("article", "failed", title=title, final_url=final_url, reason=reason or "본문을 찾지 못함(자바스크립트 페이지일 수 있음)", max_chars=max_chars)
 
 
 def _naver_mobile(url):
@@ -231,25 +234,26 @@ def _naver_mobile(url):
     return None
 
 
-def _read_naver_blog(url):
+def _read_naver_blog(url, max_chars=MAX_CHARS):
     mob = _naver_mobile(url)
     if not mob:
-        return _result("naver_blog", "failed", final_url=url, reason="블로그 글 주소 형태가 아님(아이디·글번호 없음)")
+        return _result("naver_blog", "failed", final_url=url, reason="블로그 글 주소 형태가 아님(아이디·글번호 없음)", max_chars=max_chars)
     r, content, final, err = _fetch(mob)
     if err:
-        return _result("naver_blog", "failed", final_url=final, reason=err)
+        return _result("naver_blog", "failed", final_url=final, reason=err, max_chars=max_chars)
     if r.status_code != 200:
-        return _result("naver_blog", "failed", final_url=final, reason=f"HTTP {r.status_code}")
+        return _result("naver_blog", "failed", final_url=final, reason=f"HTTP {r.status_code}", max_chars=max_chars)
     html = _decode(content, r.headers.get("Content-Type"))
     soup = BeautifulSoup(html, "lxml")
     title = _meta(soup, "og:title") or (soup.title.get_text(" ", strip=True) if soup.title else "")
     for t in soup(["script", "style", "noscript"]):
         t.decompose()
     node = soup.select_one(".se-main-container")
+    images = len(node.select("img.se-image-resource")) if node else 0
     body = node.get_text("\n", strip=True) if node else (trafilatura.extract(html, url=final) or "")
     if not body:
-        return _result("naver_blog", "failed", title=title, final_url=final, reason="본문 영역을 찾지 못함")
-    return _result("naver_blog", "ok", title=title, body=body, final_url=final)
+        return _result("naver_blog", "failed", title=title, final_url=final, reason="본문 영역을 찾지 못함", max_chars=max_chars, images=images)
+    return _result("naver_blog", "ok", title=title, body=body, final_url=final, max_chars=max_chars, images=images)
 
 
 def _read_youtube(url):
@@ -284,34 +288,34 @@ def _read_youtube(url):
                    reason=f"요약 실패, 자막 원문({str(why)[:80]})")
 
 
-def read(url):
-    """링크 하나를 읽어 결과 dict 를 돌려준다. 예외를 던지지 않는다."""
+def read(url, max_chars=MAX_CHARS, pdf_max_pages=PDF_MAX_PAGES, youtube=True):
+    """링크 하나를 읽어 결과 dict 를 돌려준다. 예외를 던지지 않는다. 인자를 안 주면 본문 20,000자·PDF 30쪽."""
     try:
         url = (url or "").strip()
         if urlparse(url).scheme not in ("http", "https"):
-            return _result("unsupported", "failed", final_url=url, reason="http·https 주소만 허용")
+            return _result("unsupported", "failed", final_url=url, reason="http·https 주소만 허용", max_chars=max_chars)
         kind = _kind_of(url)
         if kind == "x":
-            return _result("unsupported", "failed", final_url=url, reason="엑스 링크는 읽지 않음")
+            return _result("unsupported", "failed", final_url=url, reason="엑스 링크는 읽지 않음", max_chars=max_chars)
         if kind == "youtube":
-            return _read_youtube(url)
+            return _read_youtube(url) if youtube else _result("youtube", "failed", final_url=url, reason=NO_YOUTUBE, max_chars=max_chars)
         if kind == "naver_blog":
-            return _read_naver_blog(url)
+            return _read_naver_blog(url, max_chars)
         r, content, final, err = _fetch(url)
         if err:
-            return _result("article", "failed", final_url=final, reason=err)
+            return _result("article", "failed", final_url=final, reason=err, max_chars=max_chars)
         fk = _kind_of(final)
         if fk == "x":
-            return _result("unsupported", "failed", final_url=final, reason="엑스 링크는 읽지 않음")
+            return _result("unsupported", "failed", final_url=final, reason="엑스 링크는 읽지 않음", max_chars=max_chars)
         if fk == "youtube":
-            return _read_youtube(final)
+            return _read_youtube(final) if youtube else _result("youtube", "failed", final_url=final, reason=NO_YOUTUBE, max_chars=max_chars)
         if fk == "naver_blog":
-            return _read_naver_blog(final)
+            return _read_naver_blog(final, max_chars)
         if _is_pdf(r, content):
-            return _read_pdf(content, final)
+            return _read_pdf(content, final, max_chars, pdf_max_pages)
         ctype = (r.headers.get("Content-Type") or "").lower()
         if ctype and not any(t in ctype for t in ("html", "xml", "text/plain")):
-            return _result("unsupported", "failed", final_url=final, reason=f"읽지 않는 형식({ctype.split(';')[0]})")
-        return _read_article(r, content, final)
+            return _result("unsupported", "failed", final_url=final, reason=f"읽지 않는 형식({ctype.split(';')[0]})", max_chars=max_chars)
+        return _read_article(r, content, final, max_chars)
     except Exception as e:
-        return _result("unsupported", "failed", final_url=url if isinstance(url, str) else "", reason=f"내부 오류({type(e).__name__})")
+        return _result("unsupported", "failed", final_url=url if isinstance(url, str) else "", reason=f"내부 오류({type(e).__name__})", max_chars=max_chars)

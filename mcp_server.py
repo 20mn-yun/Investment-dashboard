@@ -116,6 +116,7 @@ import re  # noqa: E402
 from datetime import date  # noqa: E402
 
 import requests  # noqa: E402
+from urllib.parse import urlparse  # noqa: E402
 
 DASH_BASE = os.getenv("MCP_DASH_BASE", "http://127.0.0.1:8000").rstrip("/")
 DEFAULT_TIMEOUT = 30
@@ -1959,6 +1960,29 @@ def get_sector_returns(week: str = "", start: str = "", end: str = "") -> dict:
     else:
         log.info("get_sector_returns error=%s week=%s start=%s end=%s", out.get("error"), (week or "")[:10], (start or "")[:10], (end or "")[:10])
     return out
+
+
+@mcp.tool
+def read_link(url: str, offset: int = 0) -> dict:
+    """웹 기사·PDF·네이버 블로그 링크를 맥미니(집 인터넷)에서 열어 본문 글자를 읽는다. 클라우드에서 막히는 사이트용.
+    긴 글은 next_offset 이 null 이 될 때까지 offset 을 바꿔 이어 읽는다. 유튜브는 get_youtube_transcript 를 쓴다.
+    로그인·유료 구독이 필요한 매체와 엑스(트위터)는 못 읽는다. 사진으로만 된 내용은 못 읽으며, images 는 블로그 본문 사진 개수다.
+    읽기만 하고 저장하지 않는다."""
+    require_allowed_email()
+    try:
+        o = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "bad_request", "message": "offset 은 정수"}
+    u = (url or "").strip()
+    host = (urlparse(u).hostname or "").lower()
+    d, err = _api("/api/link/read", {"url": u, "offset": o, "max_chars": 40000}, timeout=60)
+    if err:
+        log.info("read link: host=%s offset=%d error=%s", host, o, err.get("error"))
+        if isinstance(d, dict) and d.get("error") == err.get("error"):
+            return {**d, "ok": False}
+        return err
+    log.info("read link: host=%s kind=%s status=%s offset=%d chars=%d", host, d.get("kind"), d.get("status"), o, len(d.get("text") or ""))
+    return d
 
 
 @mcp.tool
