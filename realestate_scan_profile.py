@@ -1,0 +1,756 @@
+"""프로필 후보 스캔: realestate_scan_config.json 의 profiles.<이름> 조건으로 단지를 훑어, 매물 호가를
+국토부 실거래 기준가(baselines.period 고점 평균가, 매물 추적과 같은 계산 규칙) 대비 하락률로 판정한다.
+
+기본 프로필(설정 최상위 값, realestate_scan.py)과 결과를 섞지 않는다. 결과는 cache/realestate_scan_<이름>.db 에만 쓰고,
+매물 추적의 listings 표·알림 이력·기본 후보 스캔 DB 는 건드리지 않는다. 텔레그램은 report 단계에서 요약 1건만 보낸다.
+
+단계
+  kb      (대시보드 파이썬) 구마다 기본 스캔 DB 에 이번 달 받은 단지 목록·기본정보가 있으면 복사해 쓰고, 없으면 KB 에서 받는다.
+          세대수·사용승인일(KB 준공년월일)·대상 평형 KB 일반가로 거르고, 남은 단지는 국토부 단지명을 맞춰 기준가를 계산한다.
+  naver   (.venv-realestate 파이썬) 남은 단지의 대상 평형 매매 매물을 모두 받아 저장한다(판정은 저장된 값으로 한다).
+          기본 스캔과 같은 잠금·쉬는 시간·18시 수집 시간대 멈춤. 403·429면 재시도 없이 멈추고 다음 실행은 못 받은 단지부터.
+  report  (대시보드 파이썬) 기준가를 다시 계산하고 시트(profiles.<이름>.sheet_env 의 시트 ID) 3개 탭을 통째로 바꾼 뒤 텔레그램 요약 1건.
+  status  단계별 단지 수와 회차
+
+사용(한 번에): sh scripts/realestate_scan_profile.sh <이름> [--new]
+"""
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from datetime import datetime
+
+import realestate_scan as S
+
+PROFILE_DEFAULTS = {"min_households": 1000, "min_approval_date": None, "entrance": None, "basis_discount": 0.10,
+                    "max_naver_requests": 500, "sheet_env": None, "sheet_title": None, "title": None}
+SHEET_TABS = ("후보 단지", "충족 매물", "조건·기준")
+DIR_KO = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향",
+          "SE": "남동향", "SW": "남서향", "NE": "북동향", "NW": "북서향"}
+SPLIT_SUFFIX = re.compile(r"^\(?\d+(단지|차)?\)?$")
+
+
+class ProfileError(Exception):
+    pass
+
+
+def load_profile(name):
+    """기본 설정의 운영 값(쉬는 시간·멈춤 시간대·잠금 대기)을 물려받고 profiles.<이름> 값으로 덮는다."""
+    base = S.load_config()
+    prof = (base.get("profiles") or {}).get(name)
+    if not prof:
+        raise ProfileError(f"프로필 '{name}' 이 realestate_scan_config.json 의 profiles 에 없음")
+    cfg = {k: base[k] for k in ("pause_between_complexes_sec", "quiet_window", "lock_wait_sec")}
+    cfg.update(PROFILE_DEFAULTS)
+    cfg.update(json.loads(json.dumps(prof)))
+    cfg["profile"] = name
+    cfg["title"] = cfg.get("title") or name
+    cfg["pause_between_complexes_sec"] = max(3, float(cfg["pause_between_complexes_sec"]))
+    for a in cfg["areas"]:
+        a["label"] = str(a["label"])
+        a.setdefault("excl_min", float(a["label"]))
+        a.setdefault("excl_max", float(a["label"]) + 1.0)
+    return cfg
+
+
+def db_path(name):
+    if not re.fullmatch(r"[a-z0-9_]+", name or ""):
+        raise ProfileError("프로필 이름은 영문 소문자·숫자·밑줄만")
+    return os.path.join(S.CACHE_DIR, f"realestate_scan_{name}.db")
+
+
+def connect(name):
+    con = S.connect(db_path(name))
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS profile_complexes (
+            kb_no TEXT PRIMARY KEY, approval_date TEXT, jibun TEXT, umd_cd TEXT, umd_nm TEXT, info_at TEXT,
+            filter_step TEXT, match_status TEXT, molit_names TEXT, match_note TEXT, basis TEXT, basis_at TEXT
+        );
+    """)
+    con.commit()
+    return con
+
+
+def condition_text(cfg):
+    gu = "·".join(v.replace("구", "") for v in cfg["districts"].values())
+    parts = [f"{a['label']}㎡ {a['price_min_eok']:g}~{a['price_max_eok']:g}억" for a in sorted(cfg["areas"], key=lambda a: a["excl_min"])]
+    since = f" · 준공 {cfg['min_approval_date'][:4]}년 이후" if cfg.get("min_approval_date") else ""
+    return (f"{gu} · {cfg['min_households']:,}세대 이상{since} · {' / '.join(parts)} · "
+            f"기준가 대비 -{cfg['basis_discount'] * 100:g}% 이상")
+
+
+def _approval(m):
+    v = str(m.get("준공년월일") or "").strip()
+    if re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", v):
+        return v.replace(".", "-")
+    y, mo = S._int(m.get("준공년")), S._int(m.get("준공월"))
+    if y:
+        return f"{y:04d}-{(mo or 1):02d}-01" if mo else f"{y:04d}"
+    return None
+
+
+def _jibun(m):
+    main, sub = str(m.get("본번지내용") or "").strip(), str(m.get("부번지내용") or "").strip()
+    if not main or not main.isdigit():
+        return None
+    main = str(int(main))
+    return main if not sub or not sub.isdigit() or int(sub) == 0 else f"{main}-{int(sub)}"
+
+
+def _seed_from_default(con, lawd):
+    """기본 스캔 DB 에 이번 달 받은 그 구의 단지 목록이 있으면 복사한다(같은 KB 요청을 다시 하지 않음). 복사한 단지 수."""
+    if not os.path.exists(S.DB_PATH):
+        return 0
+    src = sqlite3.connect(f"file:{S.DB_PATH}?mode=ro", uri=True, timeout=10)
+    try:
+        fresh = src.execute("SELECT MIN(fetched_at) FROM scan_dongs WHERE lawd_cd=?", (lawd,)).fetchone()[0]
+        if not S._same_month(fresh):
+            return 0
+        dongs = src.execute("SELECT legal_cd, lawd_cd, apt_count, fetched_at FROM scan_dongs WHERE lawd_cd=?", (lawd,)).fetchall()
+        cols = ["kb_no", "lawd_cd", "legal_cd", "dong_name", "name", "households", "build_year", "entrance", "main_at",
+                "naver_no", "types", "kb_prices", "price_at"]
+        rows = src.execute(f"SELECT {', '.join(cols)} FROM scan_complexes WHERE lawd_cd=?", (lawd,)).fetchall()
+    finally:
+        src.close()
+    with con:
+        con.execute("DELETE FROM scan_dongs WHERE lawd_cd=?", (lawd,))
+        con.executemany("INSERT INTO scan_dongs VALUES (?,?,?,?)", dongs)
+        for r in rows:
+            d = dict(zip(cols, r))
+            have = con.execute("SELECT main_at, types, price_at FROM scan_complexes WHERE kb_no=?", (d["kb_no"],)).fetchone()
+            if have is None:
+                con.execute(f"INSERT INTO scan_complexes ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", r)
+                continue
+            if not have[0] and d["main_at"]:
+                con.execute("UPDATE scan_complexes SET dong_name=?, name=?, households=?, build_year=?, entrance=?, main_at=? WHERE kb_no=?",
+                            (d["dong_name"], d["name"], d["households"], d["build_year"], d["entrance"], d["main_at"], d["kb_no"]))
+            if not have[1] and d["types"]:
+                con.execute("UPDATE scan_complexes SET naver_no=?, types=? WHERE kb_no=?", (d["naver_no"], d["types"], d["kb_no"]))
+            if d["price_at"] and (not have[2] or d["price_at"] > have[2]):
+                con.execute("UPDATE scan_complexes SET kb_prices=?, price_at=? WHERE kb_no=?", (d["kb_prices"], d["price_at"], d["kb_no"]))
+    return len(rows)
+
+
+def stage_for(cfg, hh, approval, prices):
+    """(stage, filter_step, note). filter_step 은 걸러진 단계: households / approval / area / kb / naver_no, 통과면 ok."""
+    if hh is None or hh < cfg["min_households"]:
+        return "drop", "households", f"세대수 {hh}"
+    since = cfg.get("min_approval_date")
+    if since:
+        if not approval:
+            return "drop", "approval", "사용승인일 모름(KB)"
+        if (approval if len(approval) == 10 else approval + "-12-31") < since:
+            return "drop", "approval", f"준공 {approval}"
+    labels, notes = [], []
+    for a in cfg["areas"]:
+        p = prices.get(a["label"])
+        if not p:
+            continue
+        mid = p.get("mid")
+        lo, hi = S.to_manwon(a.get("kb_min_eok")), S.to_manwon(a.get("kb_max_eok"))
+        if mid is None or ((lo is None or mid >= lo) and (hi is None or mid <= hi)):
+            labels.append(a["label"])
+        else:
+            notes.append(f"{a['label']}㎡ KB {mid / 10000:.2f}억 범위 밖")
+    if not labels:
+        return "drop", "kb", "; ".join(notes) or "대상 평형 없음(KB 타입)"
+    return "keep", "ok", "; ".join(notes)
+
+
+def run_kb(name, refresh=False, dry=False):
+    import realestate_kb
+    cfg = load_profile(name)
+    locks = [S._Lock(S.TRADES_LOCK_PATH, cfg["lock_wait_sec"]), S._Lock(S.KB_LOCK_PATH, cfg["lock_wait_sec"])]
+    for lk in locks:
+        if not lk.acquire():
+            for x in locks:
+                x.release()
+            print(f"다른 부동산 작업이 진행 중({os.path.basename(lk.path)}) — 잠금 대기 시간 초과로 이번 KB 단계는 건너뜀", flush=True)
+            return 4
+    try:
+        return _run_kb(cfg, realestate_kb, refresh, dry)
+    finally:
+        for lk in locks:
+            lk.release()
+
+
+def _kb_get(kb, realestate_kb, path, kb_no, what):
+    try:
+        return kb.get(path, {"단지기본일련번호": kb_no}), None
+    except realestate_kb.KBBlocked:
+        raise
+    except realestate_kb.KBError as e:
+        print(f"  KB {kb_no} {what} 실패: {e}", flush=True)
+        return None, str(e)
+
+
+def _save_info(con, kb_no, m):
+    legal = str(m.get("법정동코드") or "")
+    with con:
+        con.execute("""UPDATE scan_complexes SET households=?, build_year=?, entrance=?, dong_name=?, name=COALESCE(?, name),
+                       main_at=? WHERE kb_no=?""",
+                    (S._int(m.get("총세대수")), S._int(m.get("준공년")), (m.get("현관구조") or "").strip() or None,
+                     m.get("읍면동명"), m.get("단지명"), S._now(), kb_no))
+        con.execute("""INSERT INTO profile_complexes (kb_no, approval_date, jibun, umd_cd, umd_nm, info_at) VALUES (?,?,?,?,?,?)
+                       ON CONFLICT(kb_no) DO UPDATE SET approval_date=excluded.approval_date, jibun=excluded.jibun,
+                       umd_cd=excluded.umd_cd, umd_nm=excluded.umd_nm, info_at=excluded.info_at""",
+                    (kb_no, _approval(m), _jibun(m), legal[5:10] if len(legal) >= 10 else None, m.get("읍면동명"), S._now()))
+
+
+def _run_kb(cfg, realestate_kb, refresh, dry):
+    con = connect(cfg["profile"])
+    kb = realestate_kb.KB()
+    t0 = time.time()
+    counts = {"list": 0, "main": 0, "type": 0, "price": 0}
+    try:
+        for lawd, gu in cfg["districts"].items():
+            seeded = 0 if refresh else _seed_from_default(con, lawd)
+            r0 = kb.requests
+            if not seeded:
+                S._kb_dongs(kb, con, lawd, refresh)
+            counts["list"] += kb.requests - r0
+            rows = con.execute("SELECT kb_no, main_at, households FROM scan_complexes WHERE lawd_cd=? ORDER BY legal_cd, kb_no", (lawd,)).fetchall()
+            print(f"[{gu}] 아파트 단지 {len(rows)}개({'기본 스캔 값 복사' if seeded else 'KB 단지 목록'}) (요청 누계 {kb.requests})", flush=True)
+            for kb_no, main_at, hh in rows:
+                info = con.execute("SELECT info_at FROM profile_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+                need_main = refresh or not main_at or (not (info and info[0]) and (hh or 0) >= cfg["min_households"])
+                if need_main:
+                    counts["main"] += 1
+                    m, err = _kb_get(kb, realestate_kb, "/land-complex/complex/main", kb_no, "기본정보")
+                    if err:
+                        continue
+                    _save_info(con, kb_no, m or {})
+                hh, = con.execute("SELECT households FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+                pinfo = con.execute("SELECT approval_date FROM profile_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+                approval = pinfo[0] if pinfo else None
+                st, step, note = stage_for(cfg, hh, approval, {a["label"]: {"mid": None} for a in cfg["areas"]})
+                if step in ("households", "approval"):
+                    _set_stage(con, kb_no, st, step, note, [])
+                    continue
+                has_types, price_at = con.execute("SELECT types IS NOT NULL, price_at FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+                if refresh or not has_types:
+                    counts["type"] += 1
+                    tinfo, err = _kb_get(kb, realestate_kb, "/land-complex/complex/typInfo", kb_no, "타입 정보")
+                    if err:
+                        continue
+                    tinfo = tinfo or []
+                    codes = [str(t.get("네이버단지코드")) for t in tinfo if t.get("네이버단지코드")]
+                    types = [{"excl": t.get("전용면적"), "name": t.get("주택형타입내용"), "households": S._int(t.get("세대수"))} for t in tinfo]
+                    with con:
+                        con.execute("UPDATE scan_complexes SET naver_no=?, types=? WHERE kb_no=?",
+                                    (max(set(codes), key=codes.count) if codes else None, json.dumps(types, ensure_ascii=False), kb_no))
+                prices = json.loads(con.execute("SELECT kb_prices FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()[0] or "{}")
+                if refresh or not S._fresh(price_at, hours=S.PRICE_TTL_HOURS) or not all(a["label"] in prices for a in cfg["areas"] if _has_area(con, kb_no, a)):
+                    counts["price"] += 1
+                    items, err = _kb_get(kb, realestate_kb, "/land-complex/complex/mpriByType", kb_no, "평형 시세")
+                    if err:
+                        continue
+                    prices = S.kb_prices_for(cfg, items or [])
+                    with con:
+                        con.execute("UPDATE scan_complexes SET kb_prices=?, price_at=? WHERE kb_no=?",
+                                    (json.dumps(prices, ensure_ascii=False), S._now(), kb_no))
+                prices = {a["label"]: prices[a["label"]] for a in cfg["areas"] if a["label"] in prices}
+                st, step, note = stage_for(cfg, hh, approval, prices)
+                naver_no = con.execute("SELECT naver_no FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()[0]
+                if st == "keep" and not naver_no:
+                    st, step, note = "drop", "naver_no", "네이버 단지 번호 없음(KB)"
+                _set_stage(con, kb_no, st, step, note, [a["label"] for a in cfg["areas"] if a["label"] in prices] if st == "keep" else [])
+            print(f"  → {district_counts(con, cfg, lawd)}", flush=True)
+    except realestate_kb.KBBlocked as e:
+        print(f"KB 차단 응답으로 멈춤: {e} (요청 {kb.requests}회, {time.time() - t0:.0f}초)", flush=True)
+        _write_stage_stat(cfg, {"at": S._now(), "requests": kb.requests, "seconds": round(time.time() - t0, 1), "blocked": str(e)[:200]})
+        return 3
+    secs = time.time() - t0
+    print(f"KB 단계 끝: 요청 {kb.requests}회(단지 목록 {counts['list']}, 기본정보 {counts['main']}, 타입 {counts['type']}, 시세 {counts['price']}), {secs:.0f}초", flush=True)
+    _write_stage_stat(cfg, {"at": S._now(), "requests": kb.requests, "seconds": round(secs, 1), "detail": counts})
+    n = refresh_basis(con, cfg)
+    print(f"기준가 계산: 단지 {n}개", flush=True)
+    est = estimate(con, cfg)
+    print(f"네이버 조회 대상 단지 {est['complexes']}개, 예상 요청 약 {est['requests']}회(상한 {cfg['max_naver_requests']}회)", flush=True)
+    return 0
+
+
+def _has_area(con, kb_no, a):
+    types = json.loads(con.execute("SELECT types FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()[0] or "[]")
+    return any(S.area_for({"areas": [a]}, t.get("excl")) for t in types)
+
+
+def _set_stage(con, kb_no, st, step, note, labels):
+    with con:
+        con.execute("UPDATE scan_complexes SET stage=?, stage_note=?, labels=? WHERE kb_no=?", (st, note, json.dumps(labels), kb_no))
+        con.execute("INSERT INTO profile_complexes (kb_no, filter_step) VALUES (?,?) ON CONFLICT(kb_no) DO UPDATE SET filter_step=excluded.filter_step",
+                    (kb_no, step))
+
+
+def _stage_stat_path(cfg):
+    return os.path.join(S.CACHE_DIR, f"realestate_scan_{cfg['profile']}_kb_last.json")
+
+
+def _write_stage_stat(cfg, data):
+    S._write_json(_stage_stat_path(cfg), data)
+
+
+def district_counts(con, cfg, lawd):
+    """전체 → 세대수 → 사용승인 → KB 거르기 후(네이버 조회 대상) 단지 수."""
+    rows = con.execute("""SELECT p.filter_step, COUNT(*) FROM scan_complexes c LEFT JOIN profile_complexes p ON p.kb_no=c.kb_no
+                          WHERE c.lawd_cd=? GROUP BY p.filter_step""", (lawd,)).fetchall()
+    by = {k: v for k, v in rows}
+    total = sum(by.values())
+    big = total - by.get("households", 0) - by.get(None, 0)
+    since = big - by.get("approval", 0)
+    kept = by.get("ok", 0)
+    return {"total": total, "households": big, "approval": since, "kb": since - by.get("kb", 0), "candidates": kept}
+
+
+def _norm(s):
+    return re.sub(r"\s+", "", s or "")
+
+
+def _base_name(s):
+    """끝의 '101동~116동'·'1단지'·'(2차)' 같은 나눔 표시를 뗀 이름."""
+    return re.sub(r"(\(?\d+(단지|차)?\)?|\d+동~\d+동)$", "", _norm(s))
+
+
+def _lot(j):
+    return (j or "").strip().split("-")[0]
+
+
+def _with_split_parts(rows, names):
+    """맞춘 이름과 본번이 같고 나눔 표시를 뗀 이름이 같은 국토부 단지명을 더한다(국토부가 동 범위·단지로 나눠 적은 경우)."""
+    lots = {_lot(j) for nm, j in rows if nm in names}
+    bases = {_base_name(n) for n in names}
+    extra = sorted({nm for nm, j in rows if nm not in names and _lot(j) in lots and _base_name(nm) in bases})
+    return sorted(set(names) | set(extra)), extra
+
+
+def match_molit(tcon, lawd, umd_cd, jibun, kb_name):
+    """(status, names, note). 같은 구·같은 법정동에서 지번이 같거나 이름이 정확히 같은 국토부 단지명이 하나면 자동 결정.
+    국토부가 한 단지를 여러 이름(1단지·2단지 등)으로 나눈 경우는 모두 합친다. 그 밖에 애매하면 'check'(매칭 확인 필요)."""
+    if not umd_cd:
+        return "check", [], "법정동 코드 없음(KB)"
+    rows = tcon.execute("SELECT DISTINCT apt_nm, jibun FROM apt_trades WHERE lawd_cd=? AND umd_cd=? AND apt_nm IS NOT NULL",
+                        (lawd, umd_cd)).fetchall()
+    by_jibun = sorted({nm for nm, j in rows if jibun and (j or "").strip() == jibun})
+    by_name = sorted({nm for nm, _ in rows if _norm(nm) == _norm(kb_name)})
+    cands = sorted(set(by_jibun) | set(by_name))
+    if len(cands) == 1:
+        names, extra = _with_split_parts(rows, cands)
+        note = "지번 일치" if by_jibun else "이름 일치"
+        return "ok", names, note + (f" + 국토부가 나눠 적은 {len(extra)}개 합침(같은 본번)" if extra else "")
+    if len(cands) > 1:
+        if by_jibun and set(by_name) <= set(by_jibun) and len({_base_name(n) for n in by_jibun}) == 1:
+            names, extra = _with_split_parts(rows, by_jibun)
+            return "ok", names, f"국토부 {len(names)}개 이름 합침(같은 지번{'·같은 본번' if extra else ''})"
+        return "check", cands, "후보 여러 개: " + ", ".join(cands)
+    base = _norm(kb_name)
+    split = sorted({nm for nm, _ in rows if base and _norm(nm).startswith(base) and SPLIT_SUFFIX.match(_norm(nm)[len(base):])})
+    if len(split) >= 2:
+        return "ok", split, f"국토부 {len(split)}개 단지로 나뉨(이름) 합침"
+    return "check", [], "같은 법정동에 지번·이름이 맞는 국토부 단지 없음"
+
+
+def compute_basis(tcon, T, tcfg, lawd, names, area):
+    """매물 추적과 같은 규칙: baselines.period 안 최고가 계약일 앞뒤 30일(3건 미만이면 60일) 평균, 해제·직거래 제외."""
+    cx = {"lawd_cd": lawd, "molit_names": names}
+    trades = T._area_trades(tcon, cx, area, bool(tcfg.get("exclude_direct_deals", True)), T._rgst_from(tcon, lawd))
+    period = (tcfg.get("baselines") or {}).get("period")
+    b = T._baseline(trades, period, tcfg, False) if period else {"status": "no_period"}
+    avg = (b.get("avg") or {}) if b.get("status") == "ok" else {}
+    yr = [t for t in trades if t["date"][:4] == period["from"][:4]] if period else []
+    top = max(yr, key=lambda t: (t["amount"], t["date"])) if yr else None
+    recent = trades[-1] if trades else None
+    slim = lambda t: {k: t.get(k) for k in ("date", "amount", "floor", "dong", "apt_nm")} if t else None
+    return {"status": "ok" if avg.get("status") == "ok" else "none",
+            "note": None if avg.get("status") == "ok" else (avg.get("note") or b.get("note") or "거래 부족"),
+            "avg": avg.get("avg"), "count": avg.get("count"), "window_days": avg.get("window_days"), "fallback": avg.get("fallback"),
+            "period": {"from": period["from"], "to": period.get("to")} if period else None,
+            "period_trades": b.get("count", 0), "peak_year": slim(top), "recent": slim(recent),
+            "avg_trades": [slim(t) for t in (avg.get("trades") or [])]}
+
+
+def refresh_basis(con, cfg):
+    """조회 대상 단지마다 국토부 단지명을 맞추고 평형별 기준가를 다시 계산해 저장한다(실거래 DB 는 읽기만)."""
+    import realestate_trades as T
+    tcfg = T.load_config()
+    tcon = sqlite3.connect(f"file:{T.DB_PATH}?mode=ro", uri=True, timeout=30)
+    n = 0
+    try:
+        rows = con.execute("""SELECT c.kb_no, c.lawd_cd, c.name, p.umd_cd, p.jibun FROM scan_complexes c JOIN profile_complexes p ON p.kb_no=c.kb_no
+                              WHERE c.stage='keep'""").fetchall()
+        for kb_no, lawd, name, umd, jibun in rows:
+            st, names, note = match_molit(tcon, lawd, umd, jibun, name)
+            basis = {a["label"]: compute_basis(tcon, T, tcfg, lawd, names, a) for a in cfg["areas"]} if st == "ok" else {}
+            with con:
+                con.execute("UPDATE profile_complexes SET match_status=?, molit_names=?, match_note=?, basis=?, basis_at=? WHERE kb_no=?",
+                            (st, json.dumps(names, ensure_ascii=False), note, json.dumps(basis, ensure_ascii=False), S._now(), kb_no))
+            n += 1
+    finally:
+        tcon.close()
+    return n
+
+
+def estimate(con, cfg):
+    """예상 네이버 요청: 지난번 그 단지 요청 수, 없으면 평형 목록 1 + 매물 첫 쪽 1. 구마다 홈 1회."""
+    cands = S.candidates(con, cfg)
+    last = {no: req for no, req in con.execute("""SELECT naver_no, requests FROM scan_results r
+                                                  WHERE status='ok' AND round_id=(SELECT MAX(round_id) FROM scan_results x WHERE x.naver_no=r.naver_no AND x.status='ok')""")}
+    req = len({c["lawd_cd"] for c in cands}) + sum(last.get(c["naver_no"]) or 2 for c in cands)
+    return {"complexes": len(cands), "requests": req}
+
+
+def scan_complex(fl, cfg, c, track_cfg):
+    """대상 평형 타입의 매매 매물을 모두 받아 같은 집 합치기·세 낀·확인 필요·저층을 매물 추적 규칙으로 붙인다(현관구조 조회 없음)."""
+    import realestate_listings as L
+    groups = fl.call(L.PYEONG_API.format(c["naver_no"])) or []
+    want = [a for a in cfg["areas"] if a["label"] in c["labels"]]
+    types = {}
+    for g in groups:
+        for t in g.get("pyeongTypes") or []:
+            ex = t.get("exclusiveArea")
+            if t.get("number") is not None and ex is not None and any(a["excl_min"] <= float(ex) <= a["excl_max"] for a in want):
+                types[t["number"]] = t
+    if not types:
+        return [], 0, "대상 평형 타입 없음(네이버)"
+    raw = fl.sale_articles(c["naver_no"], list(types))
+    kw, mv = track_cfg.get("tenant_keywords", []), track_cfg.get("movein_keywords", [])
+    units = L.merge_units([L.parse_group(it, kw, mv) for it in raw], {}, int(track_cfg.get("low_floor_max", 3)))
+    out = []
+    for u in units:
+        a = S.area_for(cfg, u.get("excl_area"))
+        if not a:
+            continue
+        out.append(dict(u, unit_id=f"naver-{u['rep_article_no']}", area_label=a["label"], entrance=None, struct_check=False))
+    return out, len(units), ""
+
+
+def run_naver(name, new=False, dry=False, only=None):
+    import realestate_listings as L
+    cfg = load_profile(name)
+    track_cfg = S._read_json(S.TRACK_CONFIG_PATH, {})
+    con = connect(name)
+    cands = S.candidates(con, cfg)
+    if only:
+        cands = [c for c in cands if c["naver_no"] == str(only)]
+    if not cands:
+        print("네이버 조회 대상 단지가 없음 — kb 단계를 먼저 실행")
+        return 2
+    est = estimate(con, cfg)
+    print(f"네이버 조회 대상 단지 {est['complexes']}개, 예상 요청 약 {est['requests']}회(상한 {cfg['max_naver_requests']}회)", flush=True)
+    if est["requests"] > cfg["max_naver_requests"] and not only:
+        print(f"예상 네이버 요청 {est['requests']}회가 상한 {cfg['max_naver_requests']}회를 넘어 멈춤", flush=True)
+        return 2
+    cfg_round = dict(cfg)
+    trades_lock = S._Lock(S.TRADES_LOCK_PATH, cfg["lock_wait_sec"])
+    if not trades_lock.acquire():
+        print("실거래 수집이 진행 중 — 잠금 대기 시간 초과로 이번 네이버 단계는 건너뜀", flush=True)
+        return 4
+    try:
+        return S._run_naver(L, cfg_round, track_cfg, con, cands, new, dry, scan_fn=scan_complex, notify=False,
+                            kb_last_path=_stage_stat_path(cfg), condition=condition_text(cfg))
+    finally:
+        trades_lock.release()
+
+
+def _eok(v):
+    return None if v is None else round(v / 10000, 2)
+
+
+def _pct(price, basis):
+    return None if price is None or not basis else (price / basis - 1) * 100
+
+
+def judge(cfg, area, price, basis):
+    """(판정, 하락률 %) 판정: ok(충족) · undecided(호가 범위 안, 기준가 없음) · out(호가 범위 밖) · short(하락률 미달). 반올림 전 값으로."""
+    lo, hi = S.to_manwon(area["price_min_eok"]), S.to_manwon(area["price_max_eok"])
+    pct = _pct(price, basis)
+    in_range = lo <= price <= hi
+    if not in_range:
+        return "out", pct
+    if not basis:
+        return "undecided", None
+    return ("ok" if price <= basis * (1 - cfg["basis_discount"]) else "short"), pct
+
+
+def _shown_round(con):
+    have = {r[1] for r in con.execute("PRAGMA table_info(scan_rounds)")}
+    cols = ", ".join(c if c in have else f"NULL AS {c}" for c in
+                     ("id", "started_at", "finished_at", "status", "condition_text", "message", "kb_requests", "naver_requests", "kb_seconds", "naver_seconds"))
+    last = con.execute(f"SELECT {cols} FROM scan_rounds WHERE status != 'abandoned' ORDER BY id DESC LIMIT 1").fetchone()
+    return dict(zip(("id", "started_at", "finished_at", "status", "condition_text", "message", "kb_requests", "naver_requests",
+                     "kb_seconds", "naver_seconds"), last)) if last else None
+
+
+def payload(name, con=None):
+    """대시보드·MCP·시트용 결과. complexes(충족 단지, 기준가 대비 % 오름차순), undecided(하락률 판정 불가), near(아깝게 빠짐)."""
+    cfg = load_profile(name)
+    own = con is None
+    if own:
+        path = db_path(name)
+        if not os.path.exists(path):
+            return {"profile": name, "title": cfg["title"], "condition_text": condition_text(cfg), "round": None,
+                    "complexes": [], "undecided": [], "near": [], "funnel": {}}
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        return _payload(cfg, con)
+    finally:
+        if own:
+            con.close()
+
+
+def _payload(cfg, con):
+    rnd = _shown_round(con)
+    base = {"profile": cfg["profile"], "title": cfg["title"], "condition_text": condition_text(cfg), "round": rnd,
+            "basis_rule": basis_rule_text(), "funnel": {gu: district_counts(con, cfg, lawd) for lawd, gu in cfg["districts"].items()}}
+    if not rnd:
+        return dict(base, complexes=[], undecided=[], near=[])
+    rid = rnd["id"]
+    res = {no: (st, req) for no, st, req in con.execute("SELECT naver_no, status, requests FROM scan_results WHERE round_id=?", (rid,))}
+    base["round"].update({"complexes_tried": len(res), "complexes_done": sum(1 for s, _ in res.values() if s == "ok")})
+    rows = con.execute("""SELECT c.kb_no, c.lawd_cd, c.dong_name, c.name, c.households, c.build_year, c.naver_no, c.kb_prices, c.labels,
+                                 p.approval_date, p.match_status, p.molit_names, p.match_note, p.basis
+                          FROM scan_complexes c JOIN profile_complexes p ON p.kb_no=c.kb_no WHERE c.stage='keep' AND c.naver_no IS NOT NULL""").fetchall()
+    units_by = {}
+    for r in con.execute("""SELECT naver_no, area_label, dong, floor_text, floor, direction, price, price_max, tenant, tenant_check, low_floor,
+                                   rep_article_no, exposure_date, type_name, excl_area FROM scan_units WHERE round_id=? ORDER BY price""", (rid,)):
+        units_by.setdefault((r[0], r[1]), []).append(dict(zip(("naver_no", "area_label", "dong", "floor_text", "floor", "direction", "price",
+                                                                "price_max", "tenant", "check", "low", "rep_article_no", "exposure_date",
+                                                                "type_name", "excl_area"), r)))
+    complexes, undecided, near = [], [], []
+    for kb_no, lawd, dong, nm, hh, by, no, kbp, labels, appr, mst, mnames, mnote, basis in rows:
+        basis = json.loads(basis or "{}")
+        kbp = json.loads(kbp or "{}")
+        scanned = res.get(no, (None, None))[0] == "ok"
+        for a in cfg["areas"]:
+            if a["label"] not in json.loads(labels or "[]"):
+                continue
+            b = basis.get(a["label"]) or {}
+            bavg = b.get("avg") if mst == "ok" and b.get("status") == "ok" else None
+            reason = None if bavg else ("매칭 확인 필요" if mst != "ok" else "기준 없음")
+            units = []
+            for u in units_by.get((no, a["label"]), []):
+                verdict, pct = judge(cfg, a, u["price"], bavg)
+                units.append(dict(u, verdict=verdict, pct=pct, url=S.ARTICLE_LINK.format(u["rep_article_no"]) if u.get("rep_article_no") else None,
+                                  direction_ko=DIR_KO.get(u.get("direction") or "", u.get("direction"))))
+            ok = [u for u in units if u["verdict"] == "ok"]
+            row = {"kb_no": kb_no, "naver_no": no, "gu": cfg["districts"].get(lawd, ""), "dong_name": dong, "name": nm, "households": hh,
+                   "build_year": by, "approval_date": appr, "area_label": a["label"], "kb_mid": (kbp.get(a["label"]) or {}).get("mid"),
+                   "match_status": mst, "molit_names": json.loads(mnames or "[]"), "match_note": mnote,
+                   "basis": bavg, "basis_count": b.get("count"), "basis_window": b.get("window_days"), "basis_status": reason or "ok",
+                   "peak_year": b.get("peak_year"), "recent": b.get("recent"), "scanned": scanned,
+                   "naver_url": S.COMPLEX_LINK.format(no)}
+            if ok:
+                ten = [u["price"] for u in ok if u["tenant"]]
+                complexes.append(dict(row, count=len(ok), min_price=ok[0]["price"], min_pct=_pct(ok[0]["price"], bavg),
+                                      tenant_min_price=min(ten) if ten else None, units=ok))
+            in_range = [u for u in units if u["verdict"] in ("undecided", "short")]
+            if reason and [u for u in units if u["verdict"] == "undecided"]:
+                und = [u for u in units if u["verdict"] == "undecided"]
+                undecided.append(dict(row, reason=reason, count=len(und), min_price=und[0]["price"], units=und))
+            if bavg:
+                short = [u for u in in_range if u["verdict"] == "short" and u["pct"] is not None and u["pct"] <= -5]
+                deep_out = [u for u in units if u["verdict"] == "out" and u["pct"] is not None and u["pct"] <= -cfg["basis_discount"] * 100]
+                if short or deep_out:
+                    near.append(dict(row, short=short, deep_out=deep_out))
+    complexes.sort(key=lambda r: (r["min_pct"], r["min_price"]))
+    undecided.sort(key=lambda r: (r["gu"], r["name"] or ""))
+    return dict(base, complexes=complexes, undecided=undecided, near=near)
+
+
+def basis_rule_text():
+    import realestate_trades as T
+    tcfg = T.load_config()
+    p = (tcfg.get("baselines") or {}).get("period") or {}
+    return (f"기준가 = {p.get('label', '')}({p.get('from')}~{p.get('to')}) 고점 평균가: 그 기간 최고가 거래 계약일 앞뒤 "
+            f"{tcfg.get('peak_window_days', 30)}일 안 거래 평균, {tcfg.get('peak_window_min_trades', 3)}건 미만이면 "
+            f"{tcfg.get('peak_window_fallback_days', 60)}일, 그래도 모자라면 '기준 없음'. 해제·직거래 제외")
+
+
+def _sheet_values(cfg, p):
+    e = _eok
+    pc = lambda v: None if v is None else round(v, 1)
+    head = ["구", "동", "단지명", "세대수", "준공연도", "KB 일반가(억)", "기준가(억)", "기준가 거래 건수", "2026년 최고가(억)", "최고가 계약월",
+            "충족 매물 수", "최저 호가(억)", "기준가 대비(%)", "세 낀 매물 최저 호가(억)", "최근 실거래(억)", "최근 실거래 일자", "네이버 단지 링크"]
+    cx = [head] + [[r["gu"], r["dong_name"], r["name"], r["households"], r["build_year"], e(r["kb_mid"]), e(r["basis"]), r["basis_count"],
+                    e((r["peak_year"] or {}).get("amount")), ((r["peak_year"] or {}).get("date") or "")[:7], r["count"], e(r["min_price"]),
+                    pc(r["min_pct"]), e(r["tenant_min_price"]), e((r["recent"] or {}).get("amount")), (r["recent"] or {}).get("date"),
+                    r["naver_url"]] for r in p["complexes"]]
+    uh = ["구", "단지명", "동", "층", "향", "호가(억)", "기준가(억)", "기준가 대비(%)", "세 낀", "딱지", "최초 등록(묶음 기준)", "매물 링크"]
+    us = [uh]
+    for r in p["complexes"]:
+        for u in r["units"]:
+            tags = ", ".join(x for x in ("저층" if u["low"] else "", "확인 필요" if u["check"] else "") if x)
+            us.append([r["gu"], r["name"], u["dong"], u["floor_text"] or (f"{u['floor']}층" if u["floor"] is not None else ""), u["direction_ko"],
+                       e(u["price"]), e(r["basis"]), pc(u["pct"]), "세 낀" if u["tenant"] else "일반", tags, u["exposure_date"], u["url"]])
+    rnd = p["round"] or {}
+    info = [["항목", "내용"], ["스캔 일시", rnd.get("finished_at") or rnd.get("started_at") or ""], ["회차 상태", rnd.get("status") or ""],
+            ["조건", p["condition_text"]], ["판정", f"전용 {', '.join(a['label'] for a in cfg['areas'])}㎡ 매물이 호가 범위 안이고 "
+                                                 f"호가 ≤ 기준가 × {1 - cfg['basis_discount']:g} 이면 충족(반올림 전 값으로 판정)"],
+            ["기준가 정의", p["basis_rule"]],
+            ["자료 출처", "단지·세대수·사용승인일·KB 일반가: KB부동산(api.kbland.kr 비공식) / 실거래: 국토교통부 아파트 매매 실거래가 / "
+                      "매물: 네이버 부동산(fin.land.naver.com)"],
+            ["같은 집·세 낀·딱지", "같은 집 합치기·세 낀 매물(설명 키워드)·확인 필요(입주 가능 표기)·저층 딱지는 매물 추적과 같은 규칙"], [], ["하락률 판정 불가 단지"],
+            ["구", "단지명", "사유", "호가 범위 안 매물 수", "최저 호가(억)", "국토부 매칭 메모", "네이버 단지 링크"]]
+    info += [[r["gu"], r["name"], r["reason"], r["count"], e(r["min_price"]), r["match_note"] or "", r["naver_url"]] for r in p["undecided"]]
+    if not p["undecided"]:
+        info.append(["없음"])
+    return {"후보 단지": cx, "충족 매물": us, "조건·기준": info}
+
+
+def _gc():
+    import gspread
+    key = os.path.join(S._BD, "portfolio-sync-key.json")
+    if not os.path.exists(key):
+        raise ProfileError("portfolio-sync-key.json 없음")
+    return gspread.service_account(filename=key)
+
+
+def _env_set(name, value):
+    path = os.path.join(S._BD, ".env")
+    with open(path, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    if any(l.split("=", 1)[0].strip() == name for l in lines):
+        return False
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(("" if not lines or lines[-1] == "" else "\n") + f"{name}={value}\n")
+    return True
+
+
+def _owner_email(gc):
+    sid = os.getenv("REALESTATE_SHEET_ID", "").strip()
+    if not sid:
+        return None
+    for p in gc.open_by_key(sid).list_permissions():
+        if p.get("role") == "owner" and p.get("emailAddress"):
+            return p["emailAddress"]
+    return None
+
+
+def ensure_sheet(cfg):
+    """(시트 ID, 새로 만들었는지). 없으면 서비스 계정으로 만들고 기존 부동산 시트 소유자에게 편집 공유, 링크 보기 공개."""
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(S._BD, ".env"), override=True)
+    env = cfg.get("sheet_env")
+    if not env:
+        raise ProfileError("프로필에 sheet_env 가 없음")
+    sid = os.getenv(env, "").strip()
+    protected = {os.getenv(k, "").strip() for k in ("REALESTATE_SHEET_ID", "HOLDINGS_SHEET_ID")} - {""}
+    if sid:
+        if sid in protected:
+            raise ProfileError(f"{env} 가 기존 부동산 시트나 투자총괄표와 같음 — 쓰지 않음")
+        return sid, False
+    gc = _gc()
+    owner = _owner_email(gc)
+    sh = gc.create(cfg.get("sheet_title") or cfg["title"])
+    if owner:
+        sh.share(owner, perm_type="user", role="writer", notify=False)
+    sh.share(None, perm_type="anyone", role="reader")
+    _env_set(env, sh.id)
+    os.environ[env] = sh.id
+    return sh.id, True
+
+
+def write_sheet(cfg, p):
+    """시트의 3개 탭만 통째로 바꾼다. 다른 탭은 건드리지 않는다(처음 만든 시트의 빈 기본 탭만 지움)."""
+    sid, created = ensure_sheet(cfg)
+    sh = _gc().open_by_key(sid)
+    data = _sheet_values(cfg, p)
+    existing = {ws.title: ws for ws in sh.worksheets()}
+    for title in SHEET_TABS:
+        values = data[title]
+        ncols = max(len(r) for r in values)
+        values = [[("" if v is None else v) for v in r] + [""] * (ncols - len(r)) for r in values]
+        ws = existing.get(title)
+        if ws is None:
+            ws = sh.add_worksheet(title=title, rows=len(values) + 10, cols=ncols)
+        else:
+            ws.clear()
+            ws.resize(rows=len(values) + 10, cols=ncols)
+        ws.update(values=values, range_name="A1", value_input_option="RAW")
+        ws.freeze(rows=1)
+    if created:
+        for t, ws in existing.items():
+            if t not in SHEET_TABS and len(sh.worksheets()) > 1:
+                sh.del_worksheet(ws)
+    return sid, created
+
+
+def summary_text(cfg, p, sheet_note=""):
+    rnd = p["round"] or {}
+    st = {"done": "완료", "paused": "멈춤(다음 실행에서 이어받음)", "blocked": "차단 응답으로 멈춤", "running": "진행 중"}.get(rnd.get("status"), rnd.get("status"))
+    lines = [f"[부동산] {cfg['title']} 스캔 {st} — 충족 {len(p['complexes'])}곳", p["condition_text"]]
+    for r in p["complexes"][:10]:
+        lines.append(f"· {r['gu'].replace('구', '')} {r['name']} 최저 {r['min_price'] / 10000:.2f}억 (기준가 대비 {r['min_pct']:.1f}%, {r['count']}건)")
+    if p["undecided"]:
+        lines.append(f"하락률 판정 불가 {len(p['undecided'])}곳: " + ", ".join(r["name"] for r in p["undecided"][:8]))
+    if rnd.get("message"):
+        lines.append(f"메모: {rnd['message']}")
+    lines.append(f"요청 KB {rnd.get('kb_requests') if rnd.get('kb_requests') is not None else '-'}회 · 네이버 {rnd.get('naver_requests') or 0}회")
+    if sheet_note:
+        lines.append(sheet_note)
+    lines.append("대시보드 '부동산 매물 추적' 탭의 카드에서 확인")
+    return "\n".join(lines)
+
+
+def run_report(name, no_sheet=False, no_telegram=False):
+    cfg = load_profile(name)
+    con = connect(name)
+    try:
+        refresh_basis(con, cfg)
+        p = _payload(cfg, con)
+    finally:
+        con.close()
+    sheet_note = ""
+    if not no_sheet:
+        try:
+            sid, created = write_sheet(cfg, p)
+            print(f"시트 갱신 {'(새로 만듦) ' if created else ''}탭 {', '.join(SHEET_TABS)}", flush=True)
+        except Exception as e:
+            sheet_note = f"시트 갱신 실패: {type(e).__name__}: {str(e)[:160]}"
+            print(sheet_note, flush=True)
+    print(f"충족 {len(p['complexes'])}곳, 판정 불가 {len(p['undecided'])}곳, 아깝게 빠짐 {len(p['near'])}곳", flush=True)
+    if not no_telegram:
+        import realestate_trades as T
+        T.tg_send(summary_text(cfg, p, sheet_note))
+    return 0
+
+
+def status(name):
+    cfg = load_profile(name)
+    con = connect(name)
+    for lawd, gu in cfg["districts"].items():
+        print(gu, district_counts(con, cfg, lawd))
+    print(estimate(con, cfg))
+    for r in con.execute("SELECT id, started_at, finished_at, status, message FROM scan_rounds ORDER BY id DESC LIMIT 3"):
+        print(r)
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description="프로필 후보 스캔(기본 후보 스캔·매물 추적과 별개)")
+    p.add_argument("stage", choices=["kb", "naver", "report", "status"])
+    p.add_argument("profile")
+    p.add_argument("--refresh", action="store_true")
+    p.add_argument("--new", action="store_true")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true")
+    p.add_argument("--only", default=None)
+    p.add_argument("--no-sheet", action="store_true")
+    p.add_argument("--no-telegram", action="store_true")
+    a = p.parse_args()
+    try:
+        if a.stage == "kb":
+            return run_kb(a.profile, refresh=a.refresh, dry=a.dry_run)
+        if a.stage == "naver":
+            return run_naver(a.profile, new=a.new, dry=a.dry_run, only=a.only)
+        if a.stage == "report":
+            return run_report(a.profile, no_sheet=a.no_sheet, no_telegram=a.no_telegram)
+        return status(a.profile)
+    except ProfileError as e:
+        print(f"멈춤: {e}", flush=True)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

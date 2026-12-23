@@ -2404,6 +2404,15 @@ def realestate_scan_unhide_api():
     return _re_guard() or _re_call(realestate_tracker.unhide_scan, request.get_json(silent=True))
 
 
+@app.route("/api/realestate/scan/profile", methods=["GET"])
+def realestate_scan_profile_api():
+    import realestate_scan_profile
+    try:
+        return jsonify({"ok": True, **realestate_scan_profile.payload((request.args.get("name") or "brother").strip())})
+    except realestate_scan_profile.ProfileError as e:
+        return jsonify({"ok": False, "error": str(e)}), 404
+
+
 # ===== 주간 복기 (weekly_review) =====
 @app.route("/api/weekly-reviews", methods=["GET"])
 def weekly_reviews_overview_api():

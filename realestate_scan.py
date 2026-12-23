@@ -93,9 +93,10 @@ def condition_text(cfg):
     return f"{gu} · {cfg['min_households']:,}세대 이상 아파트 · {' / '.join(parts)} · {cfg['entrance']}"
 
 
-def connect():
+def connect(path=None):
+    """후보 스캔 DB. path 를 주면 그 파일(프로필 스캔용), 없으면 기본 DB."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    con = sqlite3.connect(DB_PATH, timeout=30)
+    con = sqlite3.connect(path or DB_PATH, timeout=30)
     con.executescript("""
         CREATE TABLE IF NOT EXISTS scan_dongs (
             legal_cd TEXT PRIMARY KEY, lawd_cd TEXT NOT NULL, apt_count INTEGER, fetched_at TEXT NOT NULL
@@ -392,7 +393,7 @@ def _in_quiet(cfg, now=None):
     return w[0] <= t < w[1]
 
 
-def _open_round(con, cfg, new):
+def _open_round(con, cfg, new, condition=None):
     row = con.execute("SELECT id FROM scan_rounds WHERE finished_at IS NULL ORDER BY id DESC LIMIT 1").fetchone()
     if row and not new:
         return row[0], False
@@ -400,7 +401,7 @@ def _open_round(con, cfg, new):
         if row:
             con.execute("UPDATE scan_rounds SET finished_at=?, status='abandoned' WHERE id=?", (_now(), row[0]))
         cur = con.execute("INSERT INTO scan_rounds (started_at, status, conditions, condition_text) VALUES (?,?,?,?)",
-                          (_now(), "running", json.dumps(cfg, ensure_ascii=False), condition_text(cfg)))
+                          (_now(), "running", json.dumps(cfg, ensure_ascii=False), condition or condition_text(cfg)))
     return cur.lastrowid, True
 
 
@@ -521,13 +522,15 @@ def run_naver(new=False, dry=False, only=None):
         trades_lock.release()
 
 
-def _run_naver(L, cfg, track_cfg, con, cands, new, dry):
+def _run_naver(L, cfg, track_cfg, con, cands, new, dry, scan_fn=None, notify=True, kb_last_path=None, condition=None):
+    """네이버 단계 본체. 프로필 스캔은 scan_fn(단지 조회·판정), notify=False(알림은 보고 단계에서), 자기 KB 기록 파일·조건 문구를 넘긴다."""
+    scan_fn = scan_fn or _scan_complex
     if dry:
         round_id = 0
     else:
-        round_id, created = _open_round(con, cfg, new)
+        round_id, created = _open_round(con, cfg, new, condition)
         print(f"회차 {round_id} {'새로 시작' if created else '이어받기'}", flush=True)
-        kb_last = _read_json(KB_LAST_PATH, {})
+        kb_last = _read_json(kb_last_path or KB_LAST_PATH, {})
         if created and _fresh(kb_last.get("at"), hours=6):
             with con:
                 con.execute("UPDATE scan_rounds SET kb_requests=?, kb_seconds=? WHERE id=?",
@@ -562,7 +565,7 @@ def _run_naver(L, cfg, track_cfg, con, cands, new, dry):
                             time.sleep(cfg["pause_between_complexes_sec"])
                         r0, s0 = fl.requests, time.time()
                         try:
-                            hits, n_units, ent = _scan_complex(fl, cfg, c, track_cfg)
+                            hits, n_units, ent = scan_fn(fl, cfg, c, track_cfg)
                             status, msg = "ok", ent
                         except L.BlockedError:
                             raise
@@ -594,7 +597,8 @@ def _run_naver(L, cfg, track_cfg, con, cands, new, dry):
     if blocked:
         with con:
             con.execute("UPDATE scan_rounds SET status='blocked', message=? WHERE id=?", (blocked[:300], round_id))
-        _fail_alert("네이버", blocked, dry)
+        if notify:
+            _fail_alert("네이버", blocked, dry)
         return 3
     if stop:
         with con:
@@ -605,7 +609,8 @@ def _run_naver(L, cfg, track_cfg, con, cands, new, dry):
     with con:
         con.execute("UPDATE scan_rounds SET status='done', finished_at=?, message=? WHERE id=?",
                     (_now(), f"실패 단지 {failed}개" if failed else "", round_id))
-    send_summary(con, round_id, cfg)
+    if notify:
+        send_summary(con, round_id, cfg)
     return 0
 
 

@@ -1,0 +1,195 @@
+"""프로필 후보 스캔(realestate_scan_profile) 시험. 가상 단지·가상 금액만 쓴다."""
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import realestate_scan as S
+import realestate_scan_profile as P
+
+PROF = {
+    "districts": {"11111": "가상구"}, "min_households": 1000, "min_approval_date": "2016-01-01",
+    "areas": [{"label": "59", "price_min_eok": 17, "price_max_eok": 18, "kb_min_eok": 15, "kb_max_eok": 24}],
+    "basis_discount": 0.10, "title": "시험 프로필",
+}
+BASE = {"districts": {"22222": "나상구"}, "min_households": 1000, "entrance": "계단식",
+        "areas": [{"label": "59", "price_min_eok": 9, "price_max_eok": 10}], "pause_between_complexes_sec": 0,
+        "quiet_window": ["17:40", "18:40"], "lock_wait_sec": 0, "profiles": {"t": PROF}}
+
+
+def prof():
+    with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))):
+        return P.load_profile("t")
+
+
+class ProfileConfigTest(unittest.TestCase):
+    def test_profile_inherits_ops_and_overrides(self):
+        c = prof()
+        self.assertEqual((c["districts"], c["entrance"], c["pause_between_complexes_sec"]), ({"11111": "가상구"}, None, 3))
+        self.assertEqual((c["areas"][0]["excl_min"], c["areas"][0]["excl_max"]), (59.0, 60.0))
+        self.assertIn("기준가 대비 -10% 이상", P.condition_text(c))
+
+    def test_unknown_profile(self):
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))):
+            with self.assertRaises(P.ProfileError):
+                P.load_profile("nope")
+
+    def test_profile_name_safe(self):
+        with self.assertRaises(P.ProfileError):
+            P.db_path("../x")
+
+
+class StageTest(unittest.TestCase):
+    def test_filters(self):
+        c = prof()
+        self.assertEqual(P.stage_for(c, 999, "2020-01-01", {"59": {"mid": 200000}})[1], "households")
+        self.assertEqual(P.stage_for(c, 1500, "2015-12-31", {"59": {"mid": 200000}})[1], "approval")
+        self.assertEqual(P.stage_for(c, 1500, None, {"59": {"mid": 200000}})[1], "approval")
+        self.assertEqual(P.stage_for(c, 1500, "2016-01-01", {"59": {"mid": 200000}})[:2], ("keep", "ok"))
+        self.assertEqual(P.stage_for(c, 1500, "2018-05-01", {"59": {"mid": 250000}})[1], "kb")
+        self.assertEqual(P.stage_for(c, 1500, "2018-05-01", {"59": {"mid": None}})[1], "ok")
+        self.assertEqual(P.stage_for(c, 1500, "2018-05-01", {})[1], "kb")
+
+    def test_kb_info_parsing(self):
+        m = {"준공년월일": "2016.11.29", "본번지내용": "0070", "부번지내용": "0"}
+        self.assertEqual((P._approval(m), P._jibun(m)), ("2016-11-29", "70"))
+        self.assertEqual(P._jibun({"본번지내용": "67", "부번지내용": "5"}), "67-5")
+
+
+class JudgeTest(unittest.TestCase):
+    def test_judge_rules_unrounded(self):
+        c, a = prof(), prof()["areas"][0]
+        basis = 190000
+        self.assertEqual(P.judge(c, a, 171000, basis)[0], "ok")
+        self.assertEqual(P.judge(c, a, 171001, basis)[0], "short")
+        self.assertEqual(P.judge(c, a, 169999, basis)[0], "out")
+        self.assertEqual(P.judge(c, a, 180001, basis)[0], "out")
+        self.assertEqual(P.judge(c, a, 175000, None), ("undecided", None))
+        self.assertAlmostEqual(P.judge(c, a, 171000, basis)[1], -10.0)
+
+
+class MatchTest(unittest.TestCase):
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.con.execute("CREATE TABLE apt_trades (lawd_cd TEXT, umd_cd TEXT, apt_nm TEXT, jibun TEXT)")
+        self.con.executemany("INSERT INTO apt_trades VALUES ('11111', ?, ?, ?)", [
+            ("10100", "가상파크", "100"), ("10100", "다른단지", "200"), ("10100", "나눔뷰1단지", "300"), ("10100", "나눔뷰2단지", "301"),
+            ("10200", "같은지번1단지", "50"), ("10200", "같은지번2단지", "50"), ("10200", "섞임A", "60"), ("10200", "섞임B", "60"),
+            ("10300", "가상파크", "1"), ("10400", "동나눔101동~116동", "528"), ("10400", "동나눔117동~125동", "528-1"),
+            ("10400", "동나눔뷰", "528-2")])
+
+    def test_jibun_or_name_single(self):
+        self.assertEqual(P.match_molit(self.con, "11111", "10100", "100", "KB다른이름")[:2], ("ok", ["가상파크"]))
+        self.assertEqual(P.match_molit(self.con, "11111", "10100", "999", "다른단지")[:2], ("ok", ["다른단지"]))
+
+    def test_split_merged(self):
+        self.assertEqual(P.match_molit(self.con, "11111", "10100", "999", "나눔뷰")[:2], ("ok", ["나눔뷰1단지", "나눔뷰2단지"]))
+        self.assertEqual(P.match_molit(self.con, "11111", "10200", "50", "같은지번")[:2], ("ok", ["같은지번1단지", "같은지번2단지"]))
+
+    def test_split_by_dong_range_same_lot(self):
+        st, names, note = P.match_molit(self.con, "11111", "10400", "528", "KB동나눔")
+        self.assertEqual((st, names), ("ok", ["동나눔101동~116동", "동나눔117동~125동"]))
+        self.assertIn("합침", note)
+
+    def test_ambiguous_needs_check(self):
+        self.assertEqual(P.match_molit(self.con, "11111", "10200", "60", "섞임")[0], "check")
+        self.assertEqual(P.match_molit(self.con, "11111", "10100", "100", "다른단지")[0], "check")
+        self.assertEqual(P.match_molit(self.con, "11111", "10100", "999", "없는단지")[0], "check")
+        self.assertEqual(P.match_molit(self.con, "11111", None, "100", "가상파크")[0], "check")
+
+
+class DefaultUnchangedTest(unittest.TestCase):
+    def test_profiles_key_does_not_change_default_judgement(self):
+        plain = {k: v for k, v in BASE.items() if k != "profiles"}
+        u = [{"unit_id": "naver-1", "price": 95000, "price_max": 95000, "excl_area": 59.9, "type_name": "59A", "tenant": False,
+              "check": False, "low": False, "rep_article_no": "1"},
+             {"unit_id": "naver-2", "price": 170000, "price_max": 170000, "excl_area": 59.9, "type_name": "59A", "tenant": False,
+              "check": False, "low": False, "rep_article_no": "2"}]
+        out = []
+        for c in (plain, BASE):
+            with mock.patch.object(S, "_read_json", lambda path, default: json.loads(json.dumps(c))):
+                cfg = S.load_config()
+            out.append((S.judge_units(cfg, u, {}, "계단식"), S.condition_text(cfg), S.stage_decision(cfg, 1500, "복도식", {"59": {"mid": 1}})))
+        self.assertEqual(out[0], out[1])
+        self.assertEqual([x["unit_id"] for x in out[0][0]], ["naver-1"])
+
+    def test_default_round_condition_text(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(S, "CACHE_DIR", d), mock.patch.object(S, "DB_PATH", os.path.join(d, "s.db")):
+            con = S.connect()
+            c = json.loads(json.dumps({k: v for k, v in BASE.items() if k != "profiles"}))
+            for a in c["areas"]:
+                a["excl_min"], a["excl_max"] = 59.0, 60.0
+            rid, _ = S._open_round(con, c, False)
+            self.assertEqual(con.execute("SELECT condition_text FROM scan_rounds WHERE id=?", (rid,)).fetchone()[0], S.condition_text(c))
+            con.close()
+
+
+class PayloadTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = mock.patch.object(S, "CACHE_DIR", self.tmp.name)
+        self.p.start()
+        self.cfg = prof()
+        self.con = P.connect("t")
+        rows = [("k1", "11111", "가1동", "가상A", 1500, 2018, "901", '{"59": {"mid": 200000}}', '["59"]', "keep"),
+                ("k2", "11111", "가2동", "가상B", 1200, 2020, "902", '{"59": {"mid": null}}', '["59"]', "keep")]
+        for r in rows:
+            self.con.execute("""INSERT INTO scan_complexes (kb_no, lawd_cd, dong_name, name, households, build_year, naver_no, kb_prices, labels, stage)
+                                VALUES (?,?,?,?,?,?,?,?,?,?)""", r)
+        b = {"59": {"status": "ok", "avg": 195000, "count": 4, "window_days": 30, "peak_year": {"date": "2026-06-01", "amount": 200000},
+                    "recent": {"date": "2026-12-01", "amount": 185000}}}
+        self.con.execute("INSERT INTO profile_complexes (kb_no, filter_step, match_status, molit_names, basis) VALUES ('k1','ok','ok','[\"가상A\"]',?)",
+                         (json.dumps(b),))
+        self.con.execute("INSERT INTO profile_complexes (kb_no, filter_step, match_status, molit_names, basis) VALUES ('k2','ok','check','[]','{}')")
+        self.con.commit()
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))):
+            self.rid, _ = S._open_round(self.con, self.cfg, False, condition="x")
+        mk = lambda price, uid, tenant=False: dict(unit_id=uid, price=price, price_max=price, excl_area=59.9, type_name="59A", tenant=tenant,
+                                                   check=False, low=False, dong="101", floor_text="5/20", floor=5, direction="SS",
+                                                   rep_article_no=uid, article_nos=[uid], exposure_date="2026-12-01", area_label="59",
+                                                   entrance=None, struct_check=False)
+        c1 = {"naver_no": "901", "kb_no": "k1"}
+        c2 = {"naver_no": "902", "kb_no": "k2"}
+        S.save_result(self.con, self.rid, c1, "ok", 3, 1.0, 4, [mk(172000, "a1"), mk(175000, "a2", True), mk(178000, "a3"), mk(165000, "a4")], "")
+        S.save_result(self.con, self.rid, c2, "ok", 2, 1.0, 1, [mk(176000, "b1")], "")
+
+    def tearDown(self):
+        self.con.close()
+        self.p.stop()
+        self.tmp.cleanup()
+
+    def test_payload_groups(self):
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
+                mock.patch.object(P, "basis_rule_text", lambda: "규칙"):
+            d = P._payload(self.cfg, self.con)
+        self.assertEqual([r["name"] for r in d["complexes"]], ["가상A"])
+        r = d["complexes"][0]
+        self.assertEqual((r["count"], r["min_price"], r["tenant_min_price"]), (2, 172000, 175000))
+        self.assertAlmostEqual(r["min_pct"], (172000 / 195000 - 1) * 100)
+        self.assertEqual([u["rep_article_no"] for u in r["units"]], ["a1", "a2"])
+        self.assertEqual([(u["name"], u["reason"], u["count"]) for u in d["undecided"]], [("가상B", "매칭 확인 필요", 1)])
+        near = d["near"][0]
+        self.assertEqual([u["rep_article_no"] for u in near["short"]], ["a3"])
+        self.assertEqual([u["rep_article_no"] for u in near["deep_out"]], ["a4"])
+
+    def test_sorted_by_pct_ascending(self):
+        b = {"59": {"status": "ok", "avg": 200000, "count": 3}}
+        self.con.execute("UPDATE profile_complexes SET match_status='ok', molit_names='[\"가상B\"]', basis=? WHERE kb_no='k2'", (json.dumps(b),))
+        self.con.commit()
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
+                mock.patch.object(P, "basis_rule_text", lambda: "규칙"):
+            d = P._payload(self.cfg, self.con)
+        self.assertEqual([r["name"] for r in d["complexes"]], ["가상B", "가상A"])
+        self.assertLess(d["complexes"][0]["min_pct"], d["complexes"][1]["min_pct"])
+
+    def test_default_db_untouched(self):
+        self.assertNotEqual(P.db_path("t"), S.DB_PATH)
+        self.assertTrue(P.db_path("t").startswith(self.tmp.name))
+
+
+if __name__ == "__main__":
+    unittest.main()

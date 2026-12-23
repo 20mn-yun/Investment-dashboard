@@ -17,6 +17,7 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 | `scripts/realestate_listings_daily.sh` | 매물 수집·알림 → 시트 현재 매물·기준가표 | launchd |
 | `scripts/realestate_kb_weekly.sh` | KB시세 수집 → 시트 기준가표 | launchd |
 | `scripts/realestate_scan.sh` | 후보 단지 스캔(KB 단계 → 네이버 단계). 예약은 `--new` 로 새 회차 | launchd·손 |
+| `realestate_scan_profile.py` · `scripts/realestate_scan_profile.sh` | 프로필 후보 스캔(조건 묶음별, 기준가 대비 하락률 판정, 별도 시트) | 손 |
 
 설정은 `realestate_config.json`(git 제외, 본보기 `realestate_config.example.json`). 단지는 대시보드에서 네이버 링크로 추가·수정·삭제한다.
 
@@ -81,6 +82,22 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 - 후보 결과는 대시보드 API(`GET /api/realestate/scan`)로만 읽는다. MCP `get_realestate_tracker` 응답에는 넣지 않는다.
 - 상태 보기: `python3 realestate_scan.py status`
 
+## 프로필 후보 스캔(조건 묶음 여러 개)
+
+기본 후보 스캔(설정 최상위 값)과 다른 조건을 `realestate_scan_config.json` 의 `profiles.<이름>` 에 두고 따로 돌린다. 매물을 기준가 대비 하락률로 판정하는 것이 기본 스캔과 다르다. 주간 예약은 기본 스캔만 돌고, 프로필 스캔은 예약하지 않는다(손으로 실행).
+
+- 실행(한 번에): `sh scripts/realestate_scan_profile.sh <이름>` — KB 단계(대시보드 파이썬) → 네이버 단계(`.venv-realestate`) → 보고 단계(대시보드 파이썬: 기준가 다시 계산 → 시트 3개 탭 교체 → 텔레그램 요약 1건). 처음부터 새로 돌리려면 뒤에 `--new`. 멈췄던 회차는 그대로 다시 실행하면 못 받은 단지부터 이어받는다.
+- 조건 바꾸기(`profiles.<이름>`): `districts`, `min_households`, `min_approval_date`(KB 준공년월일을 사용승인일로 봄, 이 날짜 이후만), `areas`(라벨·호가 범위·KB 일반가 범위, 기본 스캔과 같은 뜻), `basis_discount`(기준가 대비 이만큼 이상 낮아야 충족, 0.10 = -10%), `max_naver_requests`(기본 500, 넘으면 시작하지 않음), `title`(카드·알림 제목), `sheet_env`(시트 ID 를 둘 .env 이름), `sheet_title`(시트를 새로 만들 때 이름). 쉬는 시간·18시 멈춤 시간대·잠금 대기는 기본 설정 값을 물려받는다. 현관구조 조건은 없다.
+- KB 단계: 기본 스캔 DB 에 이번 달 받은 그 구의 단지 목록·기본정보가 있으면 복사해 쓰고(요청 없음), 없는 구만 KB 에서 받는다. 세대수를 넘은 단지는 KB 기본정보를 한 번 더 받아 사용승인일·지번·법정동을 저장한다. 거르는 순서: 세대수 → 사용승인일 → 대상 평형 KB 일반가(KB시세가 없으면 남김) → 네이버 단지 번호.
+- 기준가: 남은 단지마다 국토부 단지명을 맞춘다. 같은 구·같은 법정동에서 지번이 같거나 이름이 정확히 같은 단지명이 하나일 때만 자동으로 정하고, 국토부가 한 단지를 여러 이름(같은 지번, 또는 'KB 이름+1단지·2단지')으로 나눈 경우는 모두 합친다. 그 밖에는 '매칭 확인 필요'. 기준가는 매물 추적과 같은 규칙(`baselines.period` 고점 평균가, 앞뒤 30일·3건 미만이면 60일, 해제·직거래 제외, 모자라면 '기준 없음')이고, 참고로 그해 최고가 1건과 가장 최근 실거래도 저장한다.
+- 네이버 단계: 대상 평형 타입의 매매 매물을 모두 받아 저장한다(현관구조 조회 없음). 같은 집 합치기·세 낀·확인 필요·저층은 매물 추적과 같은 규칙. 잠금·쉬는 시간(3초 이상)·18시 수집 시간대 멈춤은 기본 스캔과 같다.
+- 판정(반올림 전 값): 대상 평형, 호가가 범위 안, 호가 ≤ 기준가 × (1 − `basis_discount`) 이면 충족. 기준가가 '기준 없음'이거나 '매칭 확인 필요'인 단지는 빼지 않고, 호가 범위 안 매물이 있으면 '하락률 판정 불가'로 따로 보여 준다.
+- 저장: `cache/realestate_scan_<이름>.db`(git 제외)에만 쓴다. 기본 후보 스캔 DB·매물 추적 표·알림 이력은 건드리지 않고, 매물 알림도 울리지 않는다.
+- 화면: '부동산 매물 추적' 탭의 기본 후보 카드 아래 별도 카드(지금은 `brother`). 기준가 대비 % 오름차순, 줄을 누르면 충족 매물이 펼쳐지고, 판정 불가 단지는 표 아래에 따로 묶는다. [추적에 추가] 버튼은 없다. API `GET /api/realestate/scan/profile?name=<이름>`, MCP `get_realestate_scan(profile)`(읽기 전용, `get_realestate_tracker` 에는 넣지 않음).
+- 시트: `.env` 의 `sheet_env` 이름(형 프로필은 `BROTHER_SHEET_ID`)의 시트에 '후보 단지'·'충족 매물'·'조건·기준' 3개 탭만 통째로 바꾼다. 값이 없으면 서비스 계정으로 새로 만들고, 기존 부동산 시트 소유자에게 편집 권한, 링크가 있는 모든 사용자에게 보기 권한을 준 뒤 `.env` 에 적는다. 기존 `REALESTATE_SHEET_ID`·투자총괄표와 같은 ID 면 쓰지 않는다.
+- 막혔을 때: KB·네이버 403·429(KB 는 연결 강제 종료 포함)면 재시도·우회 없이 멈춘다. 받은 단지는 남고, 다음 실행은 못 받은 단지부터 이어받는다. 보고 단계는 그래도 돌아 그때까지의 결과로 시트·텔레그램 요약(상태 '차단 응답으로 멈춤')을 낸다. 따로 실패 알림은 보내지 않는다.
+- 상태 보기: `python3 realestate_scan_profile.py status <이름>`
+
 ## 자주 쓰는 명령
 
 ```
@@ -94,6 +111,8 @@ python3 realestate_kb.py --dry-run --only <key 또는 네이버 단지 번호>  
 python3 realestate_kb.py --once                                         # KB시세 한 회차
 sh scripts/realestate_scan.sh                                           # 후보 단지 스캔(이어받기), --new 면 새 회차
 python3 realestate_scan.py status                                       # 후보 스캔 진행 상태
+sh scripts/realestate_scan_profile.sh brother                           # 프로필(형) 후보 스캔, --new 면 새 회차
+python3 realestate_scan_profile.py status brother                       # 프로필 스캔 진행 상태
 ```
 
 `python3` 는 `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`.

@@ -1011,6 +1011,40 @@ def get_realestate_tracker(complex: str = "") -> dict:
 
 
 @mcp.tool
+def get_realestate_scan(profile: str = "brother") -> dict:
+    """프로필 후보 스캔 결과(읽기 전용). 기본은 'brother'(형 후보: 설정한 구의 대단지, 전용 59㎡ 호가 범위 안이면서
+    호가가 국토부 실거래 기준가(2026년 1~9월 고점 평균가, 매물 추적과 같은 규칙)보다 설정한 비율 이상 낮은 매물).
+    complexes: 충족 단지(기준가 대비 % 오름차순)와 충족 매물, undecided: 기준가를 정할 수 없어 하락률 판정 불가인 단지, near: 아깝게 빠진 단지.
+    금액은 억 단위 문자열, pct 는 기준가 대비 %(반올림 전 값으로 판정)."""
+    require_allowed_email()
+    d, err = _api("/api/realestate/scan/profile", {"name": profile}, timeout=30)
+    if err:
+        return err
+    pc = lambda v: None if v is None else round(v, 2)
+    tr = lambda t: {"date": t.get("date"), "amount": _re_eok(t.get("amount")), "floor": t.get("floor")} if t else None
+    unit = lambda u: {"dong": u.get("dong"), "floor": u.get("floor_text") or u.get("floor"), "direction": u.get("direction_ko"),
+                      "price": _re_eok(u.get("price")), "pct_vs_basis": pc(u.get("pct")), "tenant": bool(u.get("tenant")),
+                      "tags": [x for x, on in (("저층", u.get("low")), ("확인 필요", u.get("check"))) if on], "url": u.get("url")}
+    base = lambda r: {"gu": r.get("gu"), "dong": r.get("dong_name"), "name": r.get("name"), "households": r.get("households"),
+                      "build_year": r.get("build_year"), "area": f"전용 {r.get('area_label')}㎡", "kb_general": _re_eok(r.get("kb_mid")),
+                      "basis": _re_eok(r.get("basis")), "basis_trades": r.get("basis_count"), "peak_2026": tr(r.get("peak_year")),
+                      "recent_trade": tr(r.get("recent")), "molit_names": r.get("molit_names"), "naver_url": r.get("naver_url")}
+    rnd = d.get("round") or {}
+    return {"ok": True, "profile": d.get("profile"), "title": d.get("title"), "condition": d.get("condition_text"),
+            "basis_rule": d.get("basis_rule"),
+            "scan": {k: rnd.get(k) for k in ("started_at", "finished_at", "status", "message", "kb_requests", "naver_requests",
+                                             "complexes_done", "complexes_tried")} if rnd else None,
+            "complexes": [dict(base(r), matched_count=r.get("count"), min_price=_re_eok(r.get("min_price")), min_pct_vs_basis=pc(r.get("min_pct")),
+                               tenant_min_price=_re_eok(r.get("tenant_min_price")), listings=[unit(u) for u in r.get("units") or []])
+                          for r in d.get("complexes") or []],
+            "undecided": [dict(base(r), reason=r.get("reason"), match_note=r.get("match_note"), in_range_count=r.get("count"),
+                               min_price=_re_eok(r.get("min_price")), listings=[unit(u) for u in r.get("units") or []])
+                          for r in d.get("undecided") or []],
+            "near": [dict(base(r), short=[unit(u) for u in r.get("short") or []], deep_but_out_of_range=[unit(u) for u in r.get("deep_out") or []])
+                     for r in d.get("near") or []]}
+
+
+@mcp.tool
 def delete_market_view(id: str) -> dict:
     """주식시황·부동산시황 정리 1건 삭제. id 는 get_market_views·get_realestate_views 결과의 id (예 alsangmu_2026-11-22_지표추적자, re_wolbu_2026-12-01_월부TV)."""
     require_allowed_email()

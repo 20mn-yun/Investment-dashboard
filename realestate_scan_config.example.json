@@ -9,5 +9,18 @@
   "pause_between_complexes_sec": 3,
   "max_naver_requests": 600,
   "quiet_window": ["17:40", "18:40"],
-  "lock_wait_sec": 900
+  "lock_wait_sec": 900,
+  "profiles": {
+    "example": {
+      "title": "다른 조건 후보 단지",
+      "districts": {"11440": "마포구"},
+      "min_households": 1000,
+      "min_approval_date": "2016-01-01",
+      "areas": [{"label": "59", "price_min_eok": null, "price_max_eok": null, "kb_min_eok": null, "kb_max_eok": null}],
+      "basis_discount": 0.10,
+      "max_naver_requests": 500,
+      "sheet_env": "EXAMPLE_SHEET_ID",
+      "sheet_title": "다른 조건 후보 단지"
+    }
+  }
 }
