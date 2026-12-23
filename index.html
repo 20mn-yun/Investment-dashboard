@@ -1618,6 +1618,7 @@
         #tab-rtrack table.rs-table td.rs-a.open { background: var(--accent-bg); }
         #tab-rtrack table.rs-table tr.rs-row:hover > td { background: var(--bg-hover); }
         #tab-rtrack details.rs-hidden { margin-top: 10px; }
+        #tab-rtrack .rt-tag.rs-new { color: var(--accent); border-color: var(--accent); }
         @media (max-width: 600px) { #tab-rtrack { --rt-c1: 6em; --rt-c2: 4.6em; } #tab-rtrack .rt-field { flex-direction: column; gap: 2px; } #tab-rtrack .rt-field > .rt-lab { flex: none; } }
         #tab-wreview .wr-rate { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
         #tab-wreview .wr-rate-big { font-size: var(--fs-2xl); font-weight: bold; color: var(--text); }
@@ -3673,7 +3674,8 @@
         const when = rtDot(r0.finished_at || r0.started_at);
         const st = RS_STATUS[r0.status] || r0.status;
         const cs = d.complexes || [], hid = d.hidden || [];
-        const cond = `<div class="rt-msg rs-cond">스캔 ${when} · ${mvEsc(r0.condition_text || '')} · ${mvEsc(st)}${r0.status === 'done' ? '' : ` (조회한 단지 ${r0.complexes_done}개)`}${r0.message ? ' · ' + mvEsc(r0.message) : ''} · 후보 ${cs.length}곳</div>`;
+        const cond = `<div class="rt-msg rs-cond">스캔 ${when} · ${mvEsc(r0.condition_text || '')} · ${mvEsc(st)}${r0.status === 'done' ? '' : ` (조회한 단지 ${r0.complexes_done}개)`}${r0.message ? ' · ' + mvEsc(r0.message) : ''} · 후보 ${cs.length}곳${r0.prev_round ? ' · 변동은 지난 회차 대비' : ''}</div>` +
+            (d.pending ? `<div class="rt-msg${d.pending.status === 'blocked' ? ' err' : ''}">새 회차(${rtTime(d.pending.started_at)} 시작) ${mvEsc(RS_STATUS[d.pending.status] || d.pending.status)}${d.pending.message ? ' — ' + mvEsc(d.pending.message) : ''} · 표는 마지막으로 끝난 회차</div>` : '');
         const note = `<div class="rt-msg${rsNote && rsNote.err ? ' err' : ''}" id="rs-msg">${rsNote ? mvEsc(rsNote.text) : ''}</div>`;
         const hiddenBox = hid.length ? `<details class="rt-more rs-hidden"${rsHiddenOpen ? ' open' : ''} ontoggle="rsHiddenOpen = this.open"><summary>숨긴 단지 ${hid.length}곳 보기</summary>` +
             `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>구</th><th>단지</th><th>숨긴 날</th><th></th></tr></thead><tbody>` +
@@ -3691,19 +3693,24 @@
             const rows = c.areas.map((a, ai) => {
                 const open = !!rsOpen[c.naver_no + '|' + a.area_label];
                 const shared = ai === 0 ? `<td class="l rs-g" rowspan="${n}">${mvEsc(c.gu || '')}</td><td class="l rs-g" rowspan="${n}">${mvEsc(c.dong_name || '-')}</td>` +
-                    `<td class="l rt-key rs-g" rowspan="${n}"><span class="rt-nm">${mvEsc(c.name || '')}</span></td>` +
+                    `<td class="l rt-key rs-g" rowspan="${n}">${c.is_new ? '<span class="rt-tag rs-new" title="지난 회차에는 조건에 맞는 매물이 없던 단지">신규</span>' : ''}<span class="rt-nm">${mvEsc(c.name || '')}</span></td>` +
                     `<td class="rs-g" rowspan="${n}">${c.households != null ? Number(c.households).toLocaleString() : '-'}</td><td class="c rs-g" rowspan="${n}">${c.build_year || '-'}</td>` : '';
                 const tail = ai === 0 ? `<td class="c rs-g" rowspan="${n}"><a href="${mvEsc(c.naver_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">단지</a></td><td class="c rs-g rs-act" rowspan="${n}">${track}</td>` : '';
                 return `<tr class="rs-row${ai === 0 ? ' rs-first' : ''}${ci % 2 ? ' rs-alt' : ''}${open ? ' open' : ''}" onclick="rsToggle(${ci}, ${ai})" title="눌러서 ${mvEsc(a.area_label)}㎡ 매물 보기">${shared}` +
                     `<td class="c rs-a${open ? ' open' : ''}">${mvEsc(a.area_label)}㎡ <span class="rt-dim">${open ? '▾' : '▸'}</span></td>` +
                     `<td>${a.kb_mid != null ? `<span class="rt-amt">${rtEok(a.kb_mid)}</span>` : '<span class="rt-none">-</span>'}</td>` +
-                    `<td><span class="rt-amt">${a.count}</span></td><td><span class="rt-amt">${rtEok(a.min_price)}</span></td>` +
+                    `<td><span class="rt-amt">${a.count}</span></td><td>${rtPx(`<span class="rt-amt">${rtEok(a.min_price)}</span>`, rsChange(a))}</td>` +
                     `<td>${a.tenant_min_price != null ? `<span class="rt-amt">${rtEok(a.tenant_min_price)}</span>` : '<span class="rt-none">-</span>'}</td>` +
                     `<td class="c">${a.struct_check ? '<span class="rt-tag warn" title="평형 타입별 현관구조를 확인하지 못한 매물이 있음">구조 확인 필요</span>' : '계단식'}</td>${tail}</tr>`;
             }).join('');
             return rows + c.areas.filter(a => rsOpen[c.naver_no + '|' + a.area_label]).map(a => rsDetail(c, a)).join('');
         }).join('');
         el.innerHTML = cond + `<div class="rt-wrap"><table class="rt-table rs-table">${head}<tbody>${body}</tbody></table></div>` + note + hiddenBox;
+    }
+    function rsChange(a) {
+        if (a.change == null || a.change === 0) return '';
+        const t = (a.change > 0 ? '+' : '-') + rtEok(Math.abs(a.change));
+        return `<span class="${a.change > 0 ? 'rt-up' : 'rt-down'}" title="지난 회차 최저 호가 ${rtEok(a.prev_min_price)}">${t}</span>`;
     }
     function rsDetail(c, a) {
         const ls = a.units || [];

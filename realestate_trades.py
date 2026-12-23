@@ -577,6 +577,27 @@ def _fail(e):
     return {"key": 2, "limit": 3}.get(getattr(e, "kind", ""), 1)
 
 
+SCHEDULE_LOCK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "realestate_trades.lock")
+SCHEDULE_LOCK_WAIT = 1800
+
+
+def _schedule_lock():
+    """정기 갱신(--update·--refresh-from)이 후보 스캔과 겹치지 않게 하는 잠금. 최대 30분 기다린다. 못 잡으면 None."""
+    import fcntl
+    os.makedirs(os.path.dirname(SCHEDULE_LOCK_PATH), exist_ok=True)
+    f = open(SCHEDULE_LOCK_PATH, "w")
+    end = time.time() + SCHEDULE_LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.time() >= end:
+                f.close()
+                return None
+            time.sleep(10)
+
+
 def main():
     p = argparse.ArgumentParser(description="국토교통부 아파트 매매 실거래가 수집 (realestate_config.json 의 구만)")
     p.add_argument("--backfill", action="store_true")
@@ -608,6 +629,12 @@ def main():
     if not (a.backfill or a.update or a.refresh_from):
         p.print_help()
         return 0
+    lock = None
+    if a.update or a.refresh_from:
+        lock = _schedule_lock()
+        if lock is None:
+            print(f"다른 부동산 작업(후보 스캔)이 진행 중 — {SCHEDULE_LOCK_WAIT // 60}분 기다려도 끝나지 않아 이번 실행은 건너뜀", flush=True)
+            return 4
     try:
         lawds = [a.lawd] if a.lawd else config_lawds()
         if not lawds:

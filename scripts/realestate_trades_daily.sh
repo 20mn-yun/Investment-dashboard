@@ -13,6 +13,7 @@ else
     "$PY" realestate_trades.py --update --months=12 --summary
 fi
 rc=$?
+[ "$rc" -eq 4 ] && rc=0
 log "실거래 rc=$rc"
 
 "$PY" realestate_sheet.py --apply --tabs basis,trades

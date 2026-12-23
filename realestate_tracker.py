@@ -734,18 +734,30 @@ def _group_scan(rows):
     out = {}
     for r in rows:
         c = out.setdefault(r["naver_no"], {k: r.get(k) for k in ("naver_no", "kb_no", "gu", "dong_name", "name", "households", "build_year",
-                                                                    "naver_url", "tracked", "tracked_key")})
+                                                                    "naver_url", "tracked", "tracked_key", "is_new")})
         c.setdefault("areas", []).append({k: r.get(k) for k in ("area_label", "count", "min_price", "tenant_min_price", "kb_mid",
-                                                                 "struct_check", "units")})
+                                                                 "struct_check", "units", "change", "prev_min_price")})
     for c in out.values():
         c["areas"].sort(key=lambda a: float(a["area_label"]))
         c["min_price"] = min(a["min_price"] for a in c["areas"])
     return sorted(out.values(), key=lambda c: (c["min_price"], c["name"] or ""))
 
 
+_ROUND_COLS = "id, started_at, finished_at, status, condition_text, message, kb_requests, naver_requests"
+
+
 def _scan_round(con):
-    return con.execute("""SELECT id, started_at, finished_at, status, condition_text, message FROM scan_rounds
-                          WHERE status != 'abandoned' ORDER BY id DESC LIMIT 1""").fetchone()
+    """표에 보여 줄 회차(마지막으로 끝난 회차, 없으면 가장 최근 회차)와 그보다 새로운 미완료 회차.
+
+    읽기 전용으로 열기 때문에, 스캔이 아직 새 열을 만들기 전의 DB 면 그 열은 NULL 로 읽는다.
+    """
+    have = {r[1] for r in con.execute("PRAGMA table_info(scan_rounds)")}
+    cols = ", ".join(c if c in have else f"NULL AS {c}" for c in (x.strip() for x in _ROUND_COLS.split(",")))
+    done = con.execute(f"SELECT {cols} FROM scan_rounds WHERE status='done' ORDER BY id DESC LIMIT 1").fetchone()
+    last = con.execute(f"SELECT {cols} FROM scan_rounds WHERE status != 'abandoned' ORDER BY id DESC LIMIT 1").fetchone()
+    shown = done or last
+    pending = last if last and shown and last[0] > shown[0] else None
+    return shown, pending
 
 
 def scan_payload():
@@ -756,11 +768,12 @@ def scan_payload():
     tracked = {str(c.get("naver_complex_no")): c.get("key") for c in load_config()["complexes"]}
     con = sqlite3.connect(f"file:{SCAN_DB_PATH}?mode=ro", uri=True, timeout=10)
     try:
-        rnd = _scan_round(con)
+        rnd, pending = _scan_round(con)
         if not rnd:
             return {"round": None, "rows": []}
         rid = rnd[0]
         rows = realestate_scan.result_rows(con, rid)
+        diff = realestate_scan.round_diff(con, rid)
         done = con.execute("SELECT COUNT(*), SUM(status='ok'), SUM(requests) FROM scan_results WHERE round_id=?", (rid,)).fetchone()
         units = {}
         for r in con.execute("""SELECT naver_no, area_label, dong, floor_text, floor, direction, price, price_max, tenant, tenant_check,
@@ -776,11 +789,16 @@ def scan_payload():
         r["tracked"] = r["naver_no"] in tracked
         r["tracked_key"] = tracked.get(r["naver_no"])
         r["units"] = units.get(f"{r['naver_no']}|{r['area_label']}", [])
+        old = diff["prev_min"].get((r["naver_no"], r["area_label"]))
+        r["prev_min_price"] = old
+        r["change"] = (r["min_price"] - old) if old is not None else None
+        r["is_new"] = bool(diff["prev"]) and r["naver_no"] in diff["new"]
     hidden = scan_hidden()
     groups = _group_scan(rows)
     return {"round": {"id": rid, "started_at": rnd[1], "finished_at": rnd[2], "status": rnd[3], "condition_text": rnd[4],
                       "message": rnd[5], "complexes_done": int(done[1] or 0), "complexes_tried": int(done[0] or 0),
-                      "naver_requests": int(done[2] or 0)},
+                      "naver_requests": int(done[2] or 0), "kb_requests": rnd[6], "prev_round": diff["prev"]},
+            "pending": {"id": pending[0], "started_at": pending[1], "status": pending[3], "message": pending[5]} if pending else None,
             "rows": rows,
             "complexes": [c for c in groups if c["naver_no"] not in hidden],
             "hidden": sorted(({"naver_no": no, **v} for no, v in hidden.items()), key=lambda h: (h.get("gu") or "", h.get("name") or ""))}

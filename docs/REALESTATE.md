@@ -16,6 +16,7 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 | `scripts/realestate_trades_daily.sh` | 실거래 갱신(1일은 2021-01부터 다시) → 기준가 → 시트 기준가표·실거래 | launchd |
 | `scripts/realestate_listings_daily.sh` | 매물 수집·알림 → 시트 현재 매물·기준가표 | launchd |
 | `scripts/realestate_kb_weekly.sh` | KB시세 수집 → 시트 기준가표 | launchd |
+| `scripts/realestate_scan.sh` | 후보 단지 스캔(KB 단계 → 네이버 단계). 예약은 `--new` 로 새 회차 | launchd·손 |
 
 설정은 `realestate_config.json`(git 제외, 본보기 `realestate_config.example.json`). 단지는 대시보드에서 네이버 링크로 추가·수정·삭제한다.
 
@@ -26,6 +27,7 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 | `com.yun.realestate-trades` | 매일 13:00 (매월 1일은 `--refresh-from=202101`, 그 밖은 `--update --months=12`) | `logs/realestate_trades.log` |
 | `com.yun.realestate-listings` | 매일 18:00, `LimitLoadToSessionType=Aqua`(로그인한 화면 세션에서만) | `logs/realestate_listings.log` |
 | `com.yun.realestate-kb` | 매주 금요일 14:00 | `logs/realestate_kb.log` |
+| `com.yun.realestate-scan` | 매주 토요일 10:00, 후보 단지 스캔 새 회차(`scripts/realestate_scan.sh --new`), `LimitLoadToSessionType=Aqua` | `logs/realestate_scan.log` |
 
 - 매물 수집은 설치된 Google Chrome 을 깨끗한 임시 프로필로 띄운다. 맥이 로그인 화면이면 돌지 않는다.
 - 시트 갱신이 실패해도 수집·알림 결과(`cache/realestate.db`, `cache/realestate_*summary.json`)는 남고, `[부동산] 시트 갱신 실패` 알림이 간다.
@@ -33,6 +35,7 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 - 매물은 설정한 평형에 드는 네이버 면적 타입만 요청한다(단지마다 면적 타입 조회 1회 추가). 평형을 새로 추가하면 그 평형의 기존 매물이 다음 회차에 신규로 알림될 수 있다.
 - 단지 안의 평형은 설정 순서와 상관없이 전용면적 오름차순(59 → 84)으로 나온다(대시보드 표, 시트 '기준가표'·'현재 매물', `get_realestate_tracker`). 평형을 저장할 때도 같은 순서로 저장한다. 단지 순서는 추가한 순서 그대로다.
 - 대시보드 [지금 수집]은 하루 3회. 예약 회차와 겹치면 잠금 파일(`cache/realestate_listings.lock`)로 뒤엣것을 건너뛴다.
+- 작업끼리 겹치지 않게 잠금 파일을 나눠 쓴다: 실거래 예약(`--update`·`--refresh-from`)은 `cache/realestate_trades.lock`(최대 30분 기다린 뒤 못 잡으면 건너뜀, rc 4 → 예약은 성공으로 끝냄), KB시세는 `cache/realestate_kb.lock`, 매물은 `cache/realestate_listings.lock`. 후보 스캔은 KB 단계에 실거래·KB 잠금, 네이버 단계 전체에 실거래 잠금, 구마다 매물 잠금을 잡는다.
 
 ## KB시세
 
@@ -54,15 +57,19 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 
 ## 후보 단지 스캔(추적 단지와 별개)
 
-여러 구의 대단지를 한 번 훑어, 조건에 맞는 네이버 매매 매물이 있는 단지·평형을 '부동산 매물 추적' 탭의 **후보 단지(스캔 결과)** 카드에 보여 준다. 기존 추적 단지·매물 표·알림·예약 일정과는 따로 돌고, 예약 등록은 하지 않았다(필요할 때 손으로 실행).
+여러 구의 대단지를 한 번 훑어, 조건에 맞는 네이버 매매 매물이 있는 단지·평형을 '부동산 매물 추적' 탭의 **후보 단지(스캔 결과)** 카드에 보여 준다. 기존 추적 단지·매물 표·알림과는 따로 돌고, 매주 토요일 10:00 에 새 회차로 돈다(`com.yun.realestate-scan`). 손으로도 실행할 수 있다.
 
 - 실행(한 번에): `sh scripts/realestate_scan.sh` — KB 단계(대시보드 파이썬) → 네이버 단계(`.venv-realestate`). 멈췄던 회차는 그대로 다시 실행하면 못 받은 단지부터 이어받는다. 처음부터 새로 돌리려면 `sh scripts/realestate_scan.sh --new`.
+- 매주 다시 받는 것: 9개 구 전체를 매번 다시 훑되, 저장된 단지 목록·세대수·현관구조·준공년·타입·네이버 번호는 다시 받지 않고 KB 평형 시세(20시간 넘은 것)와 네이버 매물만 받는다. 법정동별 단지 목록은 그달 첫 회차에만 다시 받는다(새 단지가 생기면 그때 기본정보를 받는다).
+- 회차마다 KB·네이버 요청 수와 걸린 시간을 `scan_rounds` 에 적는다(`status` 로 확인). 네이버 단계 시작 전 예상 요청 수(지난 회차의 단지당 요청 수, 없으면 계산식 + 구마다 홈 1회)가 `max_naver_requests`(기본 600)를 넘으면 돌지 않고 '[부동산] 후보 스캔 건너뜀' 알림을 보낸다.
+- 회차 비교: 끝난 회차는 지난 끝난 회차와 비교한다. 카드에서 새로 조건에 든 단지는 '신규' 표시, 빠진 단지는 표에서 사라지고, 평형별 최저 호가 아래에 지난 회차 대비 변동(오르면 빨강, 내리면 파랑)을 작게 보여 준다. 진행 중이거나 멈춘 새 회차가 있으면 조건 줄 아래에 따로 적고, 표는 마지막으로 끝난 회차를 보여 준다.
+- 텔레그램 요약(회차마다 1건): 숨긴 단지를 뺀 조건 충족 단지 수, 신규·빠짐·최저 호가 내린 단지, 조회 단지 수·요청 수·걸린 시간.
 - 조건 바꾸기: `realestate_scan_config.json`(개인 설정, git 제외. 본보기 `realestate_scan_config.example.json`)
   - `districts`: 법정동 시군구 코드 5자리 → 구 이름
   - `min_households`: 최소 세대수(KB 총세대수)
   - `areas`: 평형별 `label`(전용 ㎡ 정수, 그 값 이상 +1㎡ 이하를 같은 평형으로 봄), 호가 범위 `price_min_eok`·`price_max_eok`(억, 양 끝 포함), 네이버 조회 전 넉넉히 거를 KB 일반가 범위 `kb_min_eok`·`kb_max_eok`
   - `entrance`: 남길 현관구조(기본 `계단식`), `pause_between_complexes_sec`(단지 사이 쉬는 초, 3 이상), `max_naver_requests`(예상 요청이 넘으면 시작하지 않음), `quiet_window`(이 시각 사이에는 네이버 단계를 멈춤, 기본 17:40~18:40), `lock_wait_sec`
-- KB 단계(`python3 realestate_scan.py kb`): 법정동 코드를 차례로 넣어 KB 단지 목록을 받고(구 코드로는 안 받아짐), 아파트마다 `/land-complex/complex/main` 으로 총세대수·현관구조·준공년, 대단지만 `mpriByType`(평형 시세)·`typInfo`(네이버 단지 번호)를 받는다. 기본정보는 30일, 시세는 7일 보관해 다시 돌릴 때 요청을 줄인다(`--refresh` 로 무시). 거르는 규칙: 세대수 미달·단지 전체 복도식(KB)·대상 평형 없음·대상 평형 KB 일반가가 모두 범위 밖이면 뺀다. KB시세가 없는 평형은 남긴다.
+- KB 단계(`python3 realestate_scan.py kb`): 법정동 코드를 차례로 넣어 KB 단지 목록을 받고(구 코드로는 안 받아짐), 아파트마다 `/land-complex/complex/main` 으로 총세대수·현관구조·준공년, 대단지만 `mpriByType`(평형 시세)·`typInfo`(네이버 단지 번호)를 받는다. 기본정보·타입은 한 번 받으면 그대로 쓰고, 시세는 20시간 지나면 다시 받는다(`--refresh` 로 무시). 거르는 규칙: 세대수 미달·단지 전체 복도식(KB)·대상 평형 없음·대상 평형 KB 일반가가 모두 범위 밖이면 뺀다. KB시세가 없는 평형은 남긴다.
 - 네이버 단계(`.venv-realestate/bin/python realestate_scan.py naver`): 구 단위로 Chrome 을 띄우고, 구마다 매일 매물 수집과 같은 잠금(`cache/realestate_listings.lock`)을 잡는다. 단지마다 평형 목록 → (KB 현관구조가 계단식이 아니면) 대상 타입별 평형 상세(`/front-api/v1/complex/pyeong`, `entranceType` 10=계단식·20=복도식, 그 밖의 값은 모름으로 보고 '구조 확인 필요') → 대상 타입만 매매 매물. 같은 집 합치기·세 낀·확인 필요·저층은 매물 추적과 같은 규칙(`realestate_config.json` 의 키워드·저층 기준)을 쓴다.
 - 매물 판정: 전용면적이 대상 평형 안, 호가(묶음 최저가)가 범위 안, 그 매물 타입의 현관구조가 계단식. KB가 단지 전체를 계단식으로 적은 단지는 그 값을 쓴다. 타입별 현관구조를 알 수 없으면 빼지 않고 '구조 확인 필요'로 표시한다.
 - 저장: `cache/realestate_scan.db`(git 제외) 에만 쓴다. 매물 추적의 `listings` 표·알림 이력·요약 파일은 건드리지 않는다.

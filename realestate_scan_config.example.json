@@ -7,7 +7,7 @@
     {"label": "84", "price_min_eok": null, "price_max_eok": null, "kb_min_eok": null, "kb_max_eok": null}
   ],
   "pause_between_complexes_sec": 3,
-  "max_naver_requests": 2000,
+  "max_naver_requests": 600,
   "quiet_window": ["17:40", "18:40"],
   "lock_wait_sec": 900
 }

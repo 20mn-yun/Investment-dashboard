@@ -133,7 +133,27 @@ class RoundTest(unittest.TestCase):
 
     def test_estimate_counts(self):
         e = S.estimate(self.con, cfg())
-        self.assertEqual(e, {"complexes": 2, "requests": 5})
+        self.assertEqual(e, {"complexes": 2, "requests": 6})
+
+    def test_estimate_uses_last_round_requests(self):
+        rid, _ = S._open_round(self.con, cfg(), False)
+        S.save_result(self.con, rid, S.candidates(self.con, cfg())[0], "ok", 9, 1.0, 0, [], "")
+        self.assertEqual(S.estimate(self.con, cfg())["requests"], 2 + 9 + 2)
+
+    def test_round_diff_new_dropped_down(self):
+        c902, c901 = S.candidates(self.con, cfg())
+        r1, _ = S._open_round(self.con, cfg(), False)
+        S.save_result(self.con, r1, c902, "ok", 3, 1.0, 1, S.judge_units(cfg(), [unit(118000, uid="naver-1")], {}, "계단식"), "")
+        with self.con:
+            self.con.execute("UPDATE scan_rounds SET status='done', finished_at='x' WHERE id=?", (r1,))
+        r2, _ = S._open_round(self.con, cfg(), False)
+        S.save_result(self.con, r2, c902, "ok", 3, 1.0, 1, S.judge_units(cfg(), [unit(113000, uid="naver-2")], {}, "계단식"), "")
+        S.save_result(self.con, r2, c901, "ok", 3, 1.0, 1, S.judge_units(cfg(), [unit(111000, uid="naver-3")], {}, "계단식"), "")
+        d = S.round_diff(self.con, r2, cfg=cfg())
+        self.assertEqual((d["prev"], d["new"], d["dropped"]), (r1, ["901"], []))
+        self.assertEqual(d["down"], {"902": [("84", 118000, 113000)]})
+        self.assertEqual(S.round_diff(self.con, r2, hidden={"901"}, cfg=cfg())["new"], [])
+        self.assertEqual(S.round_diff(self.con, r1, cfg=cfg())["prev"], None)
 
     def test_resume_and_result_rows(self):
         rid, created = S._open_round(self.con, cfg(), False)
@@ -159,10 +179,10 @@ class RoundTest(unittest.TestCase):
         f = open(S.LISTINGS_LOCK_PATH, "w")
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            self.assertFalse(S._Lock(0).acquire())
+            self.assertFalse(S._Lock(S.LISTINGS_LOCK_PATH, 0).acquire())
         finally:
             f.close()
-        lk = S._Lock(0)
+        lk = S._Lock(S.LISTINGS_LOCK_PATH, 0)
         self.assertTrue(lk.acquire())
         lk.release()
 
@@ -211,3 +231,24 @@ class GroupHideTest(unittest.TestCase):
                 self.T.unhide_scan({"complex_no": "902"})
         with self.assertRaises(self.T.TrackerError):
             self.T.hide_scan({"complex_no": "x1"})
+
+
+class TradesLockTest(unittest.TestCase):
+    def test_trades_schedule_lock_waits_then_gives_up(self):
+        try:
+            import realestate_trades as T
+        except ImportError:
+            self.skipTest("대시보드 파이썬에서만")
+        import fcntl
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.lock")
+            with mock.patch.object(T, "SCHEDULE_LOCK_PATH", path), mock.patch.object(T, "SCHEDULE_LOCK_WAIT", 0):
+                f = open(path, "w")
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    self.assertIsNone(T._schedule_lock())
+                finally:
+                    f.close()
+                got = T._schedule_lock()
+                self.assertIsNotNone(got)
+                got.close()

@@ -31,14 +31,17 @@ TRACK_CONFIG_PATH = os.path.join(_BD, "realestate_config.json")
 CACHE_DIR = os.path.join(_BD, "cache")
 DB_PATH = os.path.join(CACHE_DIR, "realestate_scan.db")
 LISTINGS_LOCK_PATH = os.path.join(CACHE_DIR, "realestate_listings.lock")
+KB_LOCK_PATH = os.path.join(CACHE_DIR, "realestate_kb.lock")
+TRADES_LOCK_PATH = os.path.join(CACHE_DIR, "realestate_trades.lock")
+KB_LAST_PATH = os.path.join(CACHE_DIR, "realestate_scan_kb_last.json")
+HIDDEN_PATH = os.path.join(_BD, "realestate_scan_hidden.json")
 COMPLEX_LINK = "https://fin.land.naver.com/complexes/{}"
 ARTICLE_LINK = "https://fin.land.naver.com/articles/{}"
 PYEONG_DETAIL_API = "/front-api/v1/complex/pyeong?complexNumber={}&pyeongTypeNumber={}"
 APT_KIND = "01"
 NO_DATA = "33210"
 DONG_FIRST, DONG_STEP, DONG_MISS_STOP, DONG_LAST = 10100, 100, 8, 19900
-MAIN_TTL_DAYS = 30
-PRICE_TTL_DAYS = 7
+PRICE_TTL_HOURS = 20
 ENTRANCE_CODES = {"10": "계단식", "20": "복도식"}
 
 
@@ -59,7 +62,7 @@ def load_config():
     cfg.setdefault("min_households", 1000)
     cfg.setdefault("entrance", "계단식")
     cfg.setdefault("pause_between_complexes_sec", 3)
-    cfg.setdefault("max_naver_requests", 2000)
+    cfg.setdefault("max_naver_requests", 600)
     cfg.setdefault("quiet_window", ["17:40", "18:40"])
     cfg.setdefault("lock_wait_sec", 900)
     for a in cfg["areas"]:
@@ -121,6 +124,10 @@ def connect():
         );
         CREATE INDEX IF NOT EXISTS idx_scan_units ON scan_units(round_id, naver_no);
     """)
+    have = {r[1] for r in con.execute("PRAGMA table_info(scan_rounds)")}
+    for col, decl in (("kb_requests", "INTEGER"), ("kb_seconds", "REAL"), ("naver_requests", "INTEGER"), ("naver_seconds", "REAL")):
+        if col not in have:
+            con.execute(f"ALTER TABLE scan_rounds ADD COLUMN {col} {decl}")
     con.commit()
     return con
 
@@ -129,13 +136,25 @@ def _now():
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _fresh(ts, days):
+def _fresh(ts, days=0, hours=0):
     if not ts:
         return False
     try:
-        return datetime.now() - datetime.fromisoformat(ts) < timedelta(days=days)
+        return datetime.now() - datetime.fromisoformat(ts) < timedelta(days=days, hours=hours)
     except ValueError:
         return False
+
+
+def _same_month(ts):
+    return bool(ts) and str(ts)[:7] == datetime.now().strftime("%Y-%m")
+
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def _tg_send(text):
@@ -150,9 +169,10 @@ def _fail_alert(stage, reason, dry):
 
 
 def _kb_dongs(kb, con, lawd, refresh):
+    """법정동·단지 목록. 그달에 이미 받았으면 보관한 값을 쓴다(매월 첫 회차에만 새로 받음)."""
     rows = con.execute("SELECT legal_cd FROM scan_dongs WHERE lawd_cd=? ORDER BY legal_cd", (lawd,)).fetchall()
     fresh = con.execute("SELECT MIN(fetched_at) FROM scan_dongs WHERE lawd_cd=?", (lawd,)).fetchone()[0]
-    if rows and not refresh and _fresh(fresh, MAIN_TTL_DAYS):
+    if rows and not refresh and _same_month(fresh):
         return [r[0] for r in rows], 0
     import realestate_kb
     found, miss, code = [], 0, DONG_FIRST
@@ -231,19 +251,40 @@ def stage_decision(cfg, households, entrance, prices):
 
 
 def run_kb(refresh=False, dry=False):
+    """KB 단계. 단지 목록은 매월 첫 회차에만, 세대수·현관구조·준공(main)과 네이버 번호(typInfo)는 처음 본 단지만,
+    평형 시세(mpriByType)는 대단지만 회차마다(20시간 안에 받은 것은 그대로) 받는다."""
     import realestate_kb
     cfg = load_config()
+    locks = [_Lock(TRADES_LOCK_PATH, cfg["lock_wait_sec"]), _Lock(KB_LOCK_PATH, cfg["lock_wait_sec"])]
+    for lk in locks:
+        if not lk.acquire():
+            for x in locks:
+                x.release()
+            print(f"다른 부동산 작업이 진행 중({os.path.basename(lk.path)}) — 잠금 대기 시간 초과로 이번 KB 단계는 건너뜀", flush=True)
+            return 4
+    try:
+        return _run_kb(cfg, realestate_kb, refresh, dry)
+    finally:
+        for lk in locks:
+            lk.release()
+
+
+def _run_kb(cfg, realestate_kb, refresh, dry):
     con = connect()
     kb = realestate_kb.KB()
     t0 = time.time()
     stats = {}
+    counts = {"list": 0, "main": 0, "price": 0, "type": 0}
     try:
         for lawd, gu in cfg["districts"].items():
+            r0 = kb.requests
             dongs, probed = _kb_dongs(kb, con, lawd, refresh)
+            counts["list"] += kb.requests - r0
             rows = con.execute("SELECT kb_no, main_at FROM scan_complexes WHERE lawd_cd=? ORDER BY legal_cd, kb_no", (lawd,)).fetchall()
             print(f"[{gu}] 법정동 {len(dongs)}개, 아파트 단지 {len(rows)}개 (요청 누계 {kb.requests})", flush=True)
             for kb_no, main_at in rows:
-                if refresh or not _fresh(main_at, MAIN_TTL_DAYS):
+                if refresh or not main_at:
+                    counts["main"] += 1
                     try:
                         m = kb.get("/land-complex/complex/main", {"단지기본일련번호": kb_no}) or {}
                     except realestate_kb.KBBlocked:
@@ -262,22 +303,34 @@ def run_kb(refresh=False, dry=False):
                     with con:
                         con.execute("UPDATE scan_complexes SET stage=?, stage_note=?, labels='[]' WHERE kb_no=?", (st, note, kb_no))
                     continue
-                if refresh or not _fresh(price_at, PRICE_TTL_DAYS):
+                has_types = con.execute("SELECT types IS NOT NULL FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()[0]
+                if refresh or not has_types:
+                    counts["type"] += 1
                     try:
-                        items = kb.get("/land-complex/complex/mpriByType", {"단지기본일련번호": kb_no}) or []
                         tinfo = kb.get("/land-complex/complex/typInfo", {"단지기본일련번호": kb_no}) or []
                     except realestate_kb.KBBlocked:
                         raise
                     except realestate_kb.KBError as e:
-                        print(f"  KB {kb_no} 평형 시세 실패: {e}", flush=True)
+                        print(f"  KB {kb_no} 타입 정보 실패: {e}", flush=True)
                         continue
                     codes = [str(t.get("네이버단지코드")) for t in tinfo if t.get("네이버단지코드")]
                     naver_no = max(set(codes), key=codes.count) if codes else None
                     types = [{"excl": t.get("전용면적"), "name": t.get("주택형타입내용"), "households": _int(t.get("세대수"))} for t in tinfo]
                     with con:
-                        con.execute("UPDATE scan_complexes SET naver_no=?, types=?, kb_prices=?, price_at=? WHERE kb_no=?",
-                                    (naver_no, json.dumps(types, ensure_ascii=False), json.dumps(kb_prices_for(cfg, items), ensure_ascii=False),
-                                     _now(), kb_no))
+                        con.execute("UPDATE scan_complexes SET naver_no=?, types=? WHERE kb_no=?",
+                                    (naver_no, json.dumps(types, ensure_ascii=False), kb_no))
+                if refresh or not _fresh(price_at, hours=PRICE_TTL_HOURS):
+                    counts["price"] += 1
+                    try:
+                        items = kb.get("/land-complex/complex/mpriByType", {"단지기본일련번호": kb_no}) or []
+                    except realestate_kb.KBBlocked:
+                        raise
+                    except realestate_kb.KBError as e:
+                        print(f"  KB {kb_no} 평형 시세 실패: {e}", flush=True)
+                        continue
+                    with con:
+                        con.execute("UPDATE scan_complexes SET kb_prices=?, price_at=? WHERE kb_no=?",
+                                    (json.dumps(kb_prices_for(cfg, items), ensure_ascii=False), _now(), kb_no))
                 prices_json, naver_no = con.execute("SELECT kb_prices, naver_no FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
                 st, note, labels = stage_decision(cfg, hh, ent, json.loads(prices_json or "{}"))
                 if st == "keep" and not naver_no:
@@ -291,7 +344,10 @@ def run_kb(refresh=False, dry=False):
         _fail_alert("KB", str(e), dry)
         print(f"KB 요청 {kb.requests}회, {time.time() - t0:.0f}초", flush=True)
         return 3
-    print(f"KB 단계 끝: 요청 {kb.requests}회, {time.time() - t0:.0f}초", flush=True)
+    secs = time.time() - t0
+    print(f"KB 단계 끝: 요청 {kb.requests}회(단지 목록 {counts['list']}, 기본정보 {counts['main']}, 타입 {counts['type']}, 시세 {counts['price']}), {secs:.0f}초", flush=True)
+    if not dry:
+        _write_json(KB_LAST_PATH, {"at": _now(), "requests": kb.requests, "seconds": round(secs, 1), "detail": counts})
     est = estimate(con, cfg)
     print(f"네이버 조회 대상 단지 {est['complexes']}개, 예상 요청 약 {est['requests']}회", flush=True)
     return 0
@@ -318,10 +374,13 @@ def candidates(con, cfg):
 
 
 def estimate(con, cfg):
+    """예상 네이버 요청 수. 지난 회차에 그 단지에 쓴 요청 수가 있으면 그 값, 없으면 평형 목록·첫 쪽·(계단식이 아니면) 평형 상세로 어림."""
     cands = candidates(con, cfg)
-    req = 1
+    last = {no: req for no, req in con.execute("""SELECT naver_no, requests FROM scan_results r
+                                                  WHERE status='ok' AND round_id=(SELECT MAX(round_id) FROM scan_results x WHERE x.naver_no=r.naver_no AND x.status='ok')""")}
+    req = len({c["lawd_cd"] for c in cands})
     for c in cands:
-        req += 2 + (0 if (c["entrance"] or "") == cfg["entrance"] else 2 * len(c["labels"]))
+        req += last.get(c["naver_no"]) or (2 + (0 if (c["entrance"] or "") == cfg["entrance"] else 2 * len(c["labels"])))
     return {"complexes": len(cands), "requests": req}
 
 
@@ -406,13 +465,15 @@ def _scan_complex(fl, cfg, c, track_cfg):
 
 
 class _Lock:
-    def __init__(self, wait):
-        self.wait, self.f = wait, None
+    """다른 부동산 작업과 같은 잠금 파일. wait 초 동안 5초마다 다시 시도한다."""
+
+    def __init__(self, path, wait):
+        self.path, self.wait, self.f = path, wait, None
 
     def acquire(self):
         import fcntl
         os.makedirs(CACHE_DIR, exist_ok=True)
-        self.f = open(LISTINGS_LOCK_PATH, "w")
+        self.f = open(self.path, "w")
         end = time.time() + self.wait
         while True:
             try:
@@ -443,19 +504,39 @@ def run_naver(new=False, dry=False, only=None):
         print("네이버 조회 대상 단지가 없음 — kb 단계를 먼저 실행")
         return 2
     est = estimate(con, cfg)
+    print(f"네이버 조회 대상 단지 {est['complexes']}개, 예상 요청 약 {est['requests']}회(상한 {cfg['max_naver_requests']}회)", flush=True)
     if est["requests"] > cfg["max_naver_requests"] and not only:
-        print(f"예상 네이버 요청 {est['requests']}회가 상한 {cfg['max_naver_requests']}회를 넘어 멈춤")
+        msg = f"예상 네이버 요청 {est['requests']}회가 상한 {cfg['max_naver_requests']}회를 넘어 이번 회차는 돌리지 않음"
+        print(msg, flush=True)
+        if not dry:
+            _tg_send(f"[부동산] 후보 스캔 건너뜀\n{msg}\n조건(realestate_scan_config.json)을 좁히거나 상한을 확인")
         return 2
+    trades_lock = _Lock(TRADES_LOCK_PATH, cfg["lock_wait_sec"])
+    if not trades_lock.acquire():
+        print("실거래 수집이 진행 중 — 잠금 대기 시간 초과로 이번 네이버 단계는 건너뜀", flush=True)
+        return 4
+    try:
+        return _run_naver(L, cfg, track_cfg, con, cands, new, dry)
+    finally:
+        trades_lock.release()
+
+
+def _run_naver(L, cfg, track_cfg, con, cands, new, dry):
     if dry:
         round_id = 0
     else:
         round_id, created = _open_round(con, cfg, new)
         print(f"회차 {round_id} {'새로 시작' if created else '이어받기'}", flush=True)
+        kb_last = _read_json(KB_LAST_PATH, {})
+        if created and _fresh(kb_last.get("at"), hours=6):
+            with con:
+                con.execute("UPDATE scan_rounds SET kb_requests=?, kb_seconds=? WHERE id=?",
+                            (kb_last.get("requests"), kb_last.get("seconds"), round_id))
     done = {r[0] for r in con.execute("SELECT naver_no FROM scan_results WHERE round_id=? AND status='ok'", (round_id,))}
     todo = [c for c in cands if c["naver_no"] not in done]
     print(f"대상 {len(cands)}개 중 남은 단지 {len(todo)}개", flush=True)
     t0, total_req, stop, blocked = time.time(), 0, None, None
-    lock = _Lock(cfg["lock_wait_sec"])
+    lock = _Lock(LISTINGS_LOCK_PATH, cfg["lock_wait_sec"])
     by_gu = {}
     for c in todo:
         by_gu.setdefault(c["lawd_cd"], []).append(c)
@@ -505,6 +586,11 @@ def run_naver(new=False, dry=False, only=None):
     print(f"네이버 단계: 요청 약 {total_req}회, {secs:.0f}초, 못 받은 단지 {left if not dry else '-'}개", flush=True)
     if dry:
         return 0
+    with con:
+        con.execute("UPDATE scan_rounds SET naver_requests=COALESCE(naver_requests, 0)+?, naver_seconds=COALESCE(naver_seconds, 0)+? WHERE id=?",
+                    (total_req, round(secs, 1), round_id))
+    kb_r, nv_r = con.execute("SELECT kb_requests, naver_requests FROM scan_rounds WHERE id=?", (round_id,)).fetchone()
+    print(f"회차 {round_id} 요청: KB {kb_r if kb_r is not None else '-'}회 · 네이버 {nv_r}회", flush=True)
     if blocked:
         with con:
             con.execute("UPDATE scan_rounds SET status='blocked', message=? WHERE id=?", (blocked[:300], round_id))
@@ -541,17 +627,50 @@ def _eok1(v):
     return f"{int(round(v / 1000.0)) / 10:.1f}억"
 
 
+def prev_done_round(con, round_id):
+    row = con.execute("SELECT MAX(id) FROM scan_rounds WHERE status='done' AND id<?", (round_id,)).fetchone()
+    return row[0] if row else None
+
+
+def round_diff(con, round_id, hidden=(), cfg=None):
+    """지난 완료 회차와 비교. 숨긴 단지는 뺀다. {"prev", "complexes", "new", "dropped", "down", "prev_min"}"""
+    cur = [r for r in result_rows(con, round_id, cfg) if r["naver_no"] not in hidden]
+    prev_id = prev_done_round(con, round_id)
+    prev = [r for r in result_rows(con, prev_id, cfg) if r["naver_no"] not in hidden] if prev_id else []
+    prev_min = {(r["naver_no"], r["area_label"]): r["min_price"] for r in prev}
+    names = {}
+    for r in prev + cur:
+        names[r["naver_no"]] = r
+    cur_no, prev_no = {r["naver_no"] for r in cur}, {r["naver_no"] for r in prev}
+    down = {}
+    for r in cur:
+        old = prev_min.get((r["naver_no"], r["area_label"]))
+        if old is not None and r["min_price"] < old:
+            down.setdefault(r["naver_no"], []).append((r["area_label"], old, r["min_price"]))
+    return {"prev": prev_id, "complexes": len(cur_no), "new": sorted(cur_no - prev_no, key=lambda n: names[n]["name"] or "") if prev_id else [],
+            "dropped": sorted(prev_no - cur_no, key=lambda n: names[n]["name"] or ""), "down": down, "prev_min": prev_min, "names": names}
+
+
 def send_summary(con, round_id, cfg):
-    rows = result_rows(con, round_id)
-    n_cx = len({r["naver_no"] for r in rows})
-    ok = con.execute("SELECT COUNT(*) FROM scan_results WHERE round_id=? AND status='ok'", (round_id,)).fetchone()[0]
-    failed = con.execute("SELECT COUNT(*) FROM scan_results WHERE round_id=? AND status!='ok'", (round_id,)).fetchone()[0]
-    lines = [f"[부동산] 후보 단지 스캔 끝 — 조건 충족 {n_cx}개 단지 · {len(rows)}개 평형",
-             f"조회 {ok}개 단지{f' · 실패 {failed}개' if failed else ''}", condition_text(cfg)]
-    for r in rows[:10]:
-        lines.append(f"· {r['gu']} {r['name']} {r['area_label']}㎡ 최저 {_eok1(r['min_price'])} ({r['count']}건)")
-    if len(rows) > 10:
-        lines.append(f"… 외 {len(rows) - 10}개 — 대시보드 '부동산 매물 추적' 탭의 후보 단지 카드에서 확인")
+    hidden = set((_read_json(HIDDEN_PATH, {}) or {}).get("complexes", {}))
+    d = round_diff(con, round_id, hidden, cfg)
+    nm = lambda no: f"{d['names'][no]['gu'].replace('구', '')} {d['names'][no]['name']}"
+    ok, failed = con.execute("SELECT SUM(status='ok'), SUM(status!='ok') FROM scan_results WHERE round_id=?", (round_id,)).fetchone()
+    kb_r, nv_r, nv_s, kb_s = con.execute("SELECT kb_requests, naver_requests, naver_seconds, kb_seconds FROM scan_rounds WHERE id=?", (round_id,)).fetchone()
+    lines = [f"[부동산] 후보 단지 스캔 끝 — 조건 충족 {d['complexes']}곳" + (f"(숨긴 {len(hidden)}곳 제외)" if hidden else "")]
+    if not d["prev"]:
+        lines.append("지난 회차 없음 — 다음 회차부터 신규·빠짐·인하를 비교")
+    else:
+        lines.append(f"신규 {len(d['new'])}곳" + (": " + ", ".join(nm(n) for n in d["new"]) if d["new"] else ""))
+        lines.append(f"빠짐 {len(d['dropped'])}곳" + (": " + ", ".join(nm(n) for n in d["dropped"]) if d["dropped"] else ""))
+        downs = [f"{nm(no)} " + " · ".join(f"{lab}㎡ {_eok1(o)}→{_eok1(n)}" for lab, o, n in v) for no, v in d["down"].items()]
+        lines.append(f"최저 호가 내림 {len(downs)}곳" + ("" if downs else ""))
+        lines.extend("· " + x for x in downs[:15])
+        if len(downs) > 15:
+            lines.append(f"… 외 {len(downs) - 15}곳")
+    lines.append(f"조회 {ok or 0}곳{f' · 실패 {failed}곳' if failed else ''} · 요청 KB {kb_r if kb_r is not None else '-'}회 · 네이버 {nv_r or 0}회 · "
+                 f"{round(((kb_s or 0) + (nv_s or 0)) / 60)}분")
+    lines.append("대시보드 '부동산 매물 추적' 탭의 후보 단지 카드에서 확인")
     if _tg_send("\n".join(lines)):
         with con:
             con.execute("UPDATE scan_rounds SET notified=1 WHERE id=?", (round_id,))
