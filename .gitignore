@@ -106,3 +106,4 @@ realestate_config.json
 
 # 부동산 후보 스캔 개인설정(조건). 본보기는 realestate_scan_config.example.json
 realestate_scan_config.json
+realestate_scan_hidden.json

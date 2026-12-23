@@ -169,3 +169,45 @@ class RoundTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GroupHideTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import realestate_tracker
+        except ImportError:
+            self.skipTest("대시보드 파이썬에서만")
+        self.T = realestate_tracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = mock.patch.object(self.T, "SCAN_HIDDEN_PATH", os.path.join(self.tmp.name, "hidden.json"))
+        self.p.start()
+        self.rows = [
+            {"naver_no": "902", "name": "가상단지A", "gu": "가상구", "area_label": "84", "min_price": 115000, "count": 2},
+            {"naver_no": "901", "name": "가상단지B", "gu": "나상구", "area_label": "84", "min_price": 120000, "count": 1},
+            {"naver_no": "902", "name": "가상단지A", "gu": "가상구", "area_label": "59", "min_price": 95000, "count": 3},
+            {"naver_no": "903", "name": "가상단지C", "gu": "가상구", "area_label": "59", "min_price": 99000, "count": 1},
+        ]
+
+    def tearDown(self):
+        if hasattr(self, "p"):
+            self.p.stop()
+            self.tmp.cleanup()
+
+    def test_group_order(self):
+        g = self.T._group_scan(self.rows)
+        self.assertEqual([c["naver_no"] for c in g], ["902", "903", "901"])
+        self.assertEqual([a["area_label"] for a in g[0]["areas"]], ["59", "84"])
+        self.assertEqual(g[0]["min_price"], 95000)
+
+    def test_hide_and_unhide_keep_data(self):
+        with mock.patch.object(self.T, "scan_payload", return_value={"rows": self.rows}):
+            self.T.hide_scan({"complex_no": "902"})
+            self.assertIn("902", self.T.scan_hidden())
+            with self.assertRaises(self.T.TrackerError):
+                self.T.hide_scan({"complex_no": "999"})
+            self.T.unhide_scan({"complex_no": "902"})
+            self.assertEqual(self.T.scan_hidden(), {})
+            with self.assertRaises(self.T.TrackerError):
+                self.T.unhide_scan({"complex_no": "902"})
+        with self.assertRaises(self.T.TrackerError):
+            self.T.hide_scan({"complex_no": "x1"})

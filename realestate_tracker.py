@@ -720,6 +720,27 @@ def tracker_payload(refresh=False):
 
 
 SCAN_DB_PATH = os.path.join(CACHE_DIR, "realestate_scan.db")
+SCAN_HIDDEN_PATH = os.path.join(_BD, "realestate_scan_hidden.json")
+_hidden_lock = threading.Lock()
+
+
+def scan_hidden():
+    """후보 표에서 숨긴 단지 {네이버 단지 번호: {"name", "gu", "hidden_at"}}. 스캔을 다시 돌려도 유지된다."""
+    d = _read_json(SCAN_HIDDEN_PATH, {})
+    return d.get("complexes", {}) if isinstance(d, dict) else {}
+
+
+def _group_scan(rows):
+    out = {}
+    for r in rows:
+        c = out.setdefault(r["naver_no"], {k: r.get(k) for k in ("naver_no", "kb_no", "gu", "dong_name", "name", "households", "build_year",
+                                                                    "naver_url", "tracked", "tracked_key")})
+        c.setdefault("areas", []).append({k: r.get(k) for k in ("area_label", "count", "min_price", "tenant_min_price", "kb_mid",
+                                                                 "struct_check", "units")})
+    for c in out.values():
+        c["areas"].sort(key=lambda a: float(a["area_label"]))
+        c["min_price"] = min(a["min_price"] for a in c["areas"])
+    return sorted(out.values(), key=lambda c: (c["min_price"], c["name"] or ""))
 
 
 def _scan_round(con):
@@ -755,10 +776,14 @@ def scan_payload():
         r["tracked"] = r["naver_no"] in tracked
         r["tracked_key"] = tracked.get(r["naver_no"])
         r["units"] = units.get(f"{r['naver_no']}|{r['area_label']}", [])
+    hidden = scan_hidden()
+    groups = _group_scan(rows)
     return {"round": {"id": rid, "started_at": rnd[1], "finished_at": rnd[2], "status": rnd[3], "condition_text": rnd[4],
                       "message": rnd[5], "complexes_done": int(done[1] or 0), "complexes_tried": int(done[0] or 0),
                       "naver_requests": int(done[2] or 0)},
-            "rows": rows}
+            "rows": rows,
+            "complexes": [c for c in groups if c["naver_no"] not in hidden],
+            "hidden": sorted(({"naver_no": no, **v} for no, v in hidden.items()), key=lambda h: (h.get("gu") or "", h.get("name") or ""))}
 
 
 def add_from_scan(payload):
@@ -781,3 +806,35 @@ def add_from_scan(payload):
                        "kb_complex_no": rows[0].get("kb_no")})
     res["molit_auto"] = bool(pv["molit"]["auto"])
     return res
+
+
+def _scan_no(payload):
+    no = str((payload or {}).get("complex_no") or "")
+    if not re.fullmatch(r"\d{1,12}", no):
+        raise TrackerError("네이버 단지 번호가 올바르지 않음")
+    return no
+
+
+def hide_scan(payload):
+    """[후보에서 삭제]: 숨김 목록에 넣는다. 스캔 결과·추적 단지는 지우지 않는다."""
+    no = _scan_no(payload)
+    rows = [r for r in scan_payload()["rows"] if r["naver_no"] == no]
+    if not rows:
+        raise TrackerError("후보 표에 없는 단지", 404)
+    with _hidden_lock:
+        d = _read_json(SCAN_HIDDEN_PATH, {}) or {}
+        items = d.setdefault("complexes", {})
+        items[no] = {"name": rows[0].get("name"), "gu": rows[0].get("gu"), "hidden_at": datetime.now().isoformat(timespec="seconds")}
+        atomic_write_json(SCAN_HIDDEN_PATH, d)
+    return {"hidden": no, "count": len(items)}
+
+
+def unhide_scan(payload):
+    no = _scan_no(payload)
+    with _hidden_lock:
+        d = _read_json(SCAN_HIDDEN_PATH, {}) or {}
+        items = d.setdefault("complexes", {})
+        if items.pop(no, None) is None:
+            raise TrackerError("숨김 목록에 없는 단지", 404)
+        atomic_write_json(SCAN_HIDDEN_PATH, d)
+    return {"unhidden": no, "count": len(items)}
