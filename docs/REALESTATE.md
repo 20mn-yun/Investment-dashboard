@@ -52,6 +52,26 @@ KB부동산 시세(일반가·하한·상한)는 참고값으로 화면·시트�
 - 저층: `low_floor_max`(기본 3)층 이하 또는 '저'층 표기. 알림에서 빼지 않고 표시만.
 - 알림: 신규 등록·가격 인하이면서 등급이 올라갈 때만 1건씩. 단지를 처음 수집하는 회차는 저장만 하고 요약 1건.
 
+## 후보 단지 스캔(추적 단지와 별개)
+
+여러 구의 대단지를 한 번 훑어, 조건에 맞는 네이버 매매 매물이 있는 단지·평형을 '부동산 매물 추적' 탭의 **후보 단지(스캔 결과)** 카드에 보여 준다. 기존 추적 단지·매물 표·알림·예약 일정과는 따로 돌고, 예약 등록은 하지 않았다(필요할 때 손으로 실행).
+
+- 실행(한 번에): `sh scripts/realestate_scan.sh` — KB 단계(대시보드 파이썬) → 네이버 단계(`.venv-realestate`). 멈췄던 회차는 그대로 다시 실행하면 못 받은 단지부터 이어받는다. 처음부터 새로 돌리려면 `sh scripts/realestate_scan.sh --new`.
+- 조건 바꾸기: `realestate_scan_config.json`(개인 설정, git 제외. 본보기 `realestate_scan_config.example.json`)
+  - `districts`: 법정동 시군구 코드 5자리 → 구 이름
+  - `min_households`: 최소 세대수(KB 총세대수)
+  - `areas`: 평형별 `label`(전용 ㎡ 정수, 그 값 이상 +1㎡ 이하를 같은 평형으로 봄), 호가 범위 `price_min_eok`·`price_max_eok`(억, 양 끝 포함), 네이버 조회 전 넉넉히 거를 KB 일반가 범위 `kb_min_eok`·`kb_max_eok`
+  - `entrance`: 남길 현관구조(기본 `계단식`), `pause_between_complexes_sec`(단지 사이 쉬는 초, 3 이상), `max_naver_requests`(예상 요청이 넘으면 시작하지 않음), `quiet_window`(이 시각 사이에는 네이버 단계를 멈춤, 기본 17:40~18:40), `lock_wait_sec`
+- KB 단계(`python3 realestate_scan.py kb`): 법정동 코드를 차례로 넣어 KB 단지 목록을 받고(구 코드로는 안 받아짐), 아파트마다 `/land-complex/complex/main` 으로 총세대수·현관구조·준공년, 대단지만 `mpriByType`(평형 시세)·`typInfo`(네이버 단지 번호)를 받는다. 기본정보는 30일, 시세는 7일 보관해 다시 돌릴 때 요청을 줄인다(`--refresh` 로 무시). 거르는 규칙: 세대수 미달·단지 전체 복도식(KB)·대상 평형 없음·대상 평형 KB 일반가가 모두 범위 밖이면 뺀다. KB시세가 없는 평형은 남긴다.
+- 네이버 단계(`.venv-realestate/bin/python realestate_scan.py naver`): 구 단위로 Chrome 을 띄우고, 구마다 매일 매물 수집과 같은 잠금(`cache/realestate_listings.lock`)을 잡는다. 단지마다 평형 목록 → (KB 현관구조가 계단식이 아니면) 대상 타입별 평형 상세(`/front-api/v1/complex/pyeong`, `entranceType` 10=계단식·20=복도식, 그 밖의 값은 모름으로 보고 '구조 확인 필요') → 대상 타입만 매매 매물. 같은 집 합치기·세 낀·확인 필요·저층은 매물 추적과 같은 규칙(`realestate_config.json` 의 키워드·저층 기준)을 쓴다.
+- 매물 판정: 전용면적이 대상 평형 안, 호가(묶음 최저가)가 범위 안, 그 매물 타입의 현관구조가 계단식. KB가 단지 전체를 계단식으로 적은 단지는 그 값을 쓴다. 타입별 현관구조를 알 수 없으면 빼지 않고 '구조 확인 필요'로 표시한다.
+- 저장: `cache/realestate_scan.db`(git 제외) 에만 쓴다. 매물 추적의 `listings` 표·알림 이력·요약 파일은 건드리지 않는다.
+- 막혔을 때: KB·네이버 모두 403·429(KB는 연결 강제 종료 포함)면 재시도·우회하지 않고 바로 멈추고 '[부동산] 후보 스캔 중단' 알림을 보낸다. 그때까지 받은 단지는 남고, 다음 실행은 못 받은 단지부터 이어받는다. 그 밖의 실패는 그 단지만 건너뛰고 회차 끝에 실패 수로 적는다. 18시 매물 수집 시간대에 걸리면 '멈춤'으로 끝나고 다음 실행 때 이어받는다.
+- 텔레그램: 회차가 끝났을 때 요약 1건만(차단 때는 중단 알림 1건).
+- 화면: 후보 표는 최저 호가 오름차순, 줄을 누르면 조건 충족 매물(동·층·향·호가·세 낀 여부·링크)이 펼쳐진다. 이미 추적 중인 단지는 '추적 중', 아니면 [추적에 추가] — 기존 단지 추가와 같은 절차(네이버 단지 정보 확인 → 추가 → 실거래 자료가 없는 구면 백필 시작 → KB시세 수집)로, 평형은 조건에 걸린 평형, KB 단지 번호는 스캔 값을 쓴다. 국토부 단지명은 자동 선택 규칙(이름이 정확히 같은 후보 하나)을 따르고, 안 되면 '단지 추가·관리'에서 고른다. 쓰기 보호는 다른 관리 버튼과 같다(사설·Tailscale 주소만).
+- 후보 결과는 대시보드 API(`GET /api/realestate/scan`)로만 읽는다. MCP `get_realestate_tracker` 응답에는 넣지 않는다.
+- 상태 보기: `python3 realestate_scan.py status`
+
 ## 자주 쓰는 명령
 
 ```
@@ -63,6 +83,8 @@ python3 realestate_sheet.py                                             # 시트
 python3 realestate_sheet.py --apply --verify                            # 시트 쓰기 후 다시 읽어 확인
 python3 realestate_kb.py --dry-run --only <key 또는 네이버 단지 번호>       # KB시세 미리 보기(저장·알림 없음)
 python3 realestate_kb.py --once                                         # KB시세 한 회차
+sh scripts/realestate_scan.sh                                           # 후보 단지 스캔(이어받기), --new 면 새 회차
+python3 realestate_scan.py status                                       # 후보 스캔 진행 상태
 ```
 
 `python3` 는 `/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`.

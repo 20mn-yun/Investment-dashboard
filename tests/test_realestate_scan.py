@@ -1,0 +1,171 @@
+"""후보 단지 스캔(realestate_scan) 판정 시험. 가상 단지·가상 금액만 쓴다."""
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import realestate_scan as S
+
+CFG = {
+    "districts": {"11111": "가상구", "22222": "나상구"},
+    "min_households": 1000, "entrance": "계단식",
+    "areas": [
+        {"label": "84", "price_min_eok": 11, "price_max_eok": 12, "kb_min_eok": 10, "kb_max_eok": 14},
+        {"label": "59", "price_min_eok": 9, "price_max_eok": 10, "kb_min_eok": 8, "kb_max_eok": 12},
+    ],
+    "pause_between_complexes_sec": 0, "max_naver_requests": 2000, "quiet_window": ["17:40", "18:40"], "lock_wait_sec": 0,
+}
+
+
+def cfg():
+    c = json.loads(json.dumps(CFG))
+    for a in c["areas"]:
+        a["excl_min"], a["excl_max"] = float(a["label"]), float(a["label"]) + 1.0
+    return c
+
+
+def unit(price, excl=84.9, type_name="84A", tenant=False, uid="naver-1"):
+    return {"unit_id": uid, "price": price, "price_max": price, "excl_area": excl, "type_name": type_name, "tenant": tenant,
+            "check": False, "low": False, "dong": "101", "floor_text": "5/20", "floor": 5, "direction": "SS",
+            "rep_article_no": uid.split("-")[1], "article_nos": [uid.split("-")[1]], "exposure_date": "2026-12-01"}
+
+
+class StageTest(unittest.TestCase):
+    def test_small_complex_dropped(self):
+        self.assertEqual(S.stage_decision(cfg(), 999, "계단식", {"84": {"mid": 120000}})[0], "drop")
+
+    def test_corridor_complex_dropped(self):
+        st, note, _ = S.stage_decision(cfg(), 2000, "복도식", {"84": {"mid": 120000}})
+        self.assertEqual(st, "drop")
+        self.assertIn("복도식", note)
+
+    def test_mixed_and_unknown_entrance_kept(self):
+        for ent in ("복합식", None, ""):
+            self.assertEqual(S.stage_decision(cfg(), 2000, ent, {"84": {"mid": 120000}})[0], "keep")
+
+    def test_kb_range_per_area(self):
+        st, _, labels = S.stage_decision(cfg(), 2000, "계단식", {"84": {"mid": 150000}, "59": {"mid": 90000}})
+        self.assertEqual((st, labels), ("keep", ["59"]))
+        st, note, labels = S.stage_decision(cfg(), 2000, "계단식", {"84": {"mid": 150000}, "59": {"mid": 130000}})
+        self.assertEqual((st, labels), ("drop", []))
+        self.assertIn("범위 밖", note)
+
+    def test_kb_price_missing_kept(self):
+        self.assertEqual(S.stage_decision(cfg(), 2000, "계단식", {"84": {"mid": None}})[2], ["84"])
+
+    def test_no_target_area_dropped(self):
+        self.assertEqual(S.stage_decision(cfg(), 2000, "계단식", {})[0], "drop")
+
+    def test_kb_prices_rep_type(self):
+        items = [{"전용면적": "84.9", "시세제공여부": "1", "매매일반거래가": 110000, "세대수": 100, "면적일련번호": 1},
+                 {"전용면적": "84.5", "시세제공여부": "1", "매매일반거래가": 120000, "세대수": 300, "면적일련번호": 2},
+                 {"전용면적": "59.9", "시세제공여부": "0", "매매일반거래가": None, "세대수": 50, "면적일련번호": 3},
+                 {"전용면적": "114", "시세제공여부": "1", "매매일반거래가": 200000, "세대수": 50, "면적일련번호": 4}]
+        p = S.kb_prices_for(cfg(), items)
+        self.assertEqual(p["84"]["mid"], 120000)
+        self.assertIsNone(p["59"]["mid"])
+        self.assertNotIn("114", p)
+
+
+class JudgeTest(unittest.TestCase):
+    def test_price_bounds_inclusive(self):
+        c = cfg()
+        got = S.judge_units(c, [unit(110000, uid="naver-1"), unit(120000, uid="naver-2"), unit(109999, uid="naver-3"),
+                                unit(120001, uid="naver-4")], {}, "계단식")
+        self.assertEqual(sorted(u["unit_id"] for u in got), ["naver-1", "naver-2"])
+
+    def test_area_outside_windows_dropped(self):
+        self.assertEqual(S.judge_units(cfg(), [unit(110000, excl=74.9)], {}, "계단식"), [])
+
+    def test_type_entrance_from_naver(self):
+        types = {1: {"exclusiveArea": 84.9, "nameType": "A", "entrance": "계단식"},
+                 2: {"exclusiveArea": 84.9, "nameType": "B", "entrance": "복도식"}}
+        a = S.judge_units(cfg(), [unit(110000, type_name="84A")], types, "복합식")
+        b = S.judge_units(cfg(), [unit(110000, type_name="84B")], types, "복합식")
+        self.assertEqual(len(a), 1)
+        self.assertFalse(a[0]["struct_check"])
+        self.assertEqual(b, [])
+
+    def test_unknown_type_kept_with_check(self):
+        types = {1: {"exclusiveArea": 84.9, "nameType": "A", "entrance": None}}
+        got = S.judge_units(cfg(), [unit(110000, type_name="84A")], types, None)
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0]["struct_check"])
+
+    def test_ambiguous_types_kept_with_check(self):
+        types = {1: {"exclusiveArea": 84.9, "nameType": "A", "entrance": "계단식"},
+                 2: {"exclusiveArea": 84.9, "nameType": "B", "entrance": "복도식"}}
+        got = S.judge_units(cfg(), [unit(110000, type_name="84")], types, "복합식")
+        self.assertTrue(got[0]["struct_check"])
+
+    def test_kb_stairs_complex_trusted(self):
+        got = S.judge_units(cfg(), [unit(110000)], {}, "계단식")
+        self.assertEqual(got[0]["entrance_source"], "kb")
+        self.assertFalse(got[0]["struct_check"])
+
+
+class RoundTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = [mock.patch.object(S, "CACHE_DIR", self.tmp.name), mock.patch.object(S, "DB_PATH", os.path.join(self.tmp.name, "s.db")),
+                  mock.patch.object(S, "LISTINGS_LOCK_PATH", os.path.join(self.tmp.name, "l.lock"))]
+        for x in self.p:
+            x.start()
+        self.con = S.connect()
+        with self.con:
+            for kb_no, lawd, no, name in (("1", "22222", "901", "가상단지B"), ("2", "11111", "902", "가상단지A")):
+                self.con.execute("INSERT INTO scan_complexes (kb_no, lawd_cd, name, naver_no, stage, labels, households, entrance, kb_prices) "
+                                 "VALUES (?,?,?,?,?,?,?,?,?)", (kb_no, lawd, name, no, "keep", '["84"]', 2000, "계단식", '{"84": {"mid": 115000}}'))
+
+    def tearDown(self):
+        self.con.close()
+        for x in self.p:
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_candidates_ordered_by_district(self):
+        self.assertEqual([c["naver_no"] for c in S.candidates(self.con, cfg())], ["902", "901"])
+
+    def test_estimate_counts(self):
+        e = S.estimate(self.con, cfg())
+        self.assertEqual(e, {"complexes": 2, "requests": 5})
+
+    def test_resume_and_result_rows(self):
+        rid, created = S._open_round(self.con, cfg(), False)
+        self.assertTrue(created)
+        c = S.candidates(self.con, cfg())[0]
+        hits = S.judge_units(cfg(), [unit(115000, uid="naver-7"), unit(111000, tenant=True, uid="naver-8")], {}, "계단식")
+        S.save_result(self.con, rid, c, "ok", 3, 1.0, 2, hits, "")
+        rid2, created2 = S._open_round(self.con, cfg(), False)
+        self.assertEqual((rid2, created2), (rid, False))
+        with mock.patch.object(S, "_read_json", return_value=cfg()):
+            rows = S.result_rows(self.con, rid, cfg())
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["count"], r["min_price"], r["tenant_min_price"], r["gu"], r["kb_mid"]), (2, 111000, 111000, "가상구", 115000))
+
+    def test_quiet_window(self):
+        self.assertTrue(S._in_quiet(cfg(), datetime(2026, 1, 1, 17, 50)))
+        self.assertFalse(S._in_quiet(cfg(), datetime(2026, 1, 1, 18, 40)))
+        self.assertFalse(S._in_quiet(cfg(), datetime(2026, 1, 1, 10, 0)))
+
+    def test_lock_busy_returns_false(self):
+        import fcntl
+        f = open(S.LISTINGS_LOCK_PATH, "w")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            self.assertFalse(S._Lock(0).acquire())
+        finally:
+            f.close()
+        lk = S._Lock(0)
+        self.assertTrue(lk.acquire())
+        lk.release()
+
+
+if __name__ == "__main__":
+    unittest.main()

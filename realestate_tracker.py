@@ -391,6 +391,12 @@ def add_complex(payload):
             "address": pv["address"],
             "added_at": datetime.now().isoformat(timespec="seconds"),
         }
+        if payload.get("kb_complex_no"):
+            import realestate_kb
+            kb_no = realestate_kb.parse_kb_no(payload.get("kb_complex_no"))
+            if not kb_no:
+                raise TrackerError("KB 단지 번호는 숫자 또는 kbland.kr/c/번호 주소")
+            cx["kb_complex_no"] = kb_no
         cfg["complexes"].append(cx)
         _save_config(cfg)
     st = lawd_status(cx["lawd_cd"])
@@ -711,3 +717,67 @@ def tracker_payload(refresh=False):
         "manual": manual_runs(), "complexes": complexes, "rows": rows,
         "kb_price_dates": sorted({r["kb"]["price_date"] for r in rows if r.get("kb") and r["kb"].get("price_date")}, reverse=True),
     }
+
+
+SCAN_DB_PATH = os.path.join(CACHE_DIR, "realestate_scan.db")
+
+
+def _scan_round(con):
+    return con.execute("""SELECT id, started_at, finished_at, status, condition_text, message FROM scan_rounds
+                          WHERE status != 'abandoned' ORDER BY id DESC LIMIT 1""").fetchone()
+
+
+def scan_payload():
+    """후보 단지 스캔 결과(최근 회차). get_realestate_tracker 응답에는 넣지 않는다."""
+    if not os.path.exists(SCAN_DB_PATH):
+        return {"round": None, "rows": []}
+    import realestate_scan
+    tracked = {str(c.get("naver_complex_no")): c.get("key") for c in load_config()["complexes"]}
+    con = sqlite3.connect(f"file:{SCAN_DB_PATH}?mode=ro", uri=True, timeout=10)
+    try:
+        rnd = _scan_round(con)
+        if not rnd:
+            return {"round": None, "rows": []}
+        rid = rnd[0]
+        rows = realestate_scan.result_rows(con, rid)
+        done = con.execute("SELECT COUNT(*), SUM(status='ok'), SUM(requests) FROM scan_results WHERE round_id=?", (rid,)).fetchone()
+        units = {}
+        for r in con.execute("""SELECT naver_no, area_label, dong, floor_text, floor, direction, price, price_max, tenant, tenant_check,
+                                       low_floor, struct_check, rep_article_no, exposure_date FROM scan_units WHERE round_id=?
+                                ORDER BY price, dong, floor""", (rid,)):
+            units.setdefault(f"{r[0]}|{r[1]}", []).append({
+                "dong": r[2], "floor_text": r[3], "floor": r[4], "direction": r[5], "price": r[6], "price_max": r[7],
+                "tenant": bool(r[8]), "check": bool(r[9]), "low": bool(r[10]), "struct_check": bool(r[11]),
+                "url": ARTICLE_LINK.format(r[12]) if r[12] else None, "exposure_date": r[13]})
+    finally:
+        con.close()
+    for r in rows:
+        r["tracked"] = r["naver_no"] in tracked
+        r["tracked_key"] = tracked.get(r["naver_no"])
+        r["units"] = units.get(f"{r['naver_no']}|{r['area_label']}", [])
+    return {"round": {"id": rid, "started_at": rnd[1], "finished_at": rnd[2], "status": rnd[3], "condition_text": rnd[4],
+                      "message": rnd[5], "complexes_done": int(done[1] or 0), "complexes_tried": int(done[0] or 0),
+                      "naver_requests": int(done[2] or 0)},
+            "rows": rows}
+
+
+def add_from_scan(payload):
+    """후보 표의 [추적에 추가]: 기존 단지 추가와 같은 절차(미리보기 → 추가). 평형은 조건에 걸린 평형, KB 번호는 스캔 값."""
+    no = str((payload or {}).get("complex_no") or "")
+    if not re.fullmatch(r"\d{1,12}", no):
+        raise TrackerError("네이버 단지 번호가 올바르지 않음")
+    data = scan_payload()
+    rows = [r for r in data["rows"] if r["naver_no"] == no]
+    if not rows:
+        raise TrackerError("후보 표에 없는 단지", 404)
+    if any(str(c.get("naver_complex_no")) == no for c in load_config()["complexes"]):
+        raise TrackerError("이미 추가된 단지", 409)
+    pv = preview(COMPLEX_LINK.format(no))
+    have = {o["label"] for o in pv["areas"]}
+    labels = [r["area_label"] for r in rows if r["area_label"] in have]
+    if not labels:
+        raise TrackerError("네이버 평형 목록에 조건 평형이 없음 — 단지 추가 화면에서 직접 추가해 주세요")
+    res = add_complex({"complex_no": no, "areas": sorted(set(labels), key=float), "molit_names": pv["molit"]["auto"],
+                       "kb_complex_no": rows[0].get("kb_no")})
+    res["molit_auto"] = bool(pv["molit"]["auto"])
+    return res

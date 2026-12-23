@@ -103,3 +103,6 @@ realestate_config.json
 
 # 부동산 매물 수집 전용 가상환경 (playwright). 만드는 법은 docs/RESTORE.md
 .venv-realestate/
+
+# 부동산 후보 스캔 개인설정(조건). 본보기는 realestate_scan_config.example.json
+realestate_scan_config.json

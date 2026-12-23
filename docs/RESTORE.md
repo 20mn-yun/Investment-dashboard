@@ -50,6 +50,7 @@
 | `disparity_config.json` | 이격도 설정 |
 | `indicators_manual.json` | 주요 지표 수동 입력값 |
 | `realestate_config.json` | 부동산 매물 추적 설정(후보 단지·평형·필터, 기준 기간, 할인율). 본보기는 `realestate_config.example.json` |
+| `realestate_scan_config.json` | 부동산 후보 단지 스캔 조건(구·세대수·평형별 가격 범위). 본보기는 `realestate_scan_config.example.json` |
 | `stock_notes/` | 종목별 "나의 판단" 원본 |
 | `portfolio_config.json`, `portfolio-sync-key.json` | 포트폴리오 동기화 설정·서비스 계정 키 (개발 중단 모듈) |
 

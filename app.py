@@ -2384,6 +2384,16 @@ def realestate_backfill_api(key):
     return _re_guard() or _re_call(realestate_tracker.backfill_for, key)
 
 
+@app.route("/api/realestate/scan", methods=["GET"])
+def realestate_scan_api():
+    return _re_call(realestate_tracker.scan_payload)
+
+
+@app.route("/api/realestate/scan/add", methods=["POST"])
+def realestate_scan_add_api():
+    return _re_guard() or _re_call(realestate_tracker.add_from_scan, request.get_json(silent=True))
+
+
 # ===== 주간 복기 (weekly_review) =====
 @app.route("/api/weekly-reviews", methods=["GET"])
 def weekly_reviews_overview_api():
