@@ -26,8 +26,9 @@ from datetime import datetime
 import realestate_scan as S
 
 PROFILE_DEFAULTS = {"min_households": 1000, "min_approval_date": None, "entrance": None, "basis_discount": 0.10,
-                    "max_naver_requests": 500, "sheet_env": None, "sheet_title": None, "title": None}
-SHEET_TABS = ("후보 단지", "충족 매물", "조건·기준")
+                    "max_naver_requests": 500, "sheet_env": None, "sheet_title": None, "title": None,
+                    "basis_fallback_top_n": None, "near_pct": 5, "near_over_eok": 0.5}
+SHEET_TABS = ("후보 단지", "충족 매물", "아깝게 미달", "조건·기준")
 DIR_KO = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향",
           "SE": "남동향", "SW": "남서향", "NE": "북동향", "NW": "북서향"}
 SPLIT_SUFFIX = re.compile(r"^\(?\d+(단지|차)?\)?$")
@@ -352,8 +353,16 @@ def match_molit(tcon, lawd, umd_cd, jibun, kb_name):
     return "check", [], "같은 법정동에 지번·이름이 맞는 국토부 단지 없음"
 
 
-def compute_basis(tcon, T, tcfg, lawd, names, area):
-    """매물 추적과 같은 규칙: baselines.period 안 최고가 계약일 앞뒤 30일(3건 미만이면 60일) 평균, 해제·직거래 제외."""
+def _top_n(trades, n):
+    return sorted(trades, key=lambda t: (-t["amount"], t["date"]))[:n]
+
+
+def compute_basis(tcon, T, tcfg, lawd, names, area, fallback_n=None):
+    """매물 추적과 같은 규칙: baselines.period 안 최고가 계약일 앞뒤 30일(3건 미만이면 60일) 평균, 해제·직거래 제외.
+
+    fallback_n 이 있으면(프로필 basis_fallback_top_n) 그 규칙으로 '기준 없음'일 때 기간 안 거래 금액 상위 n건 평균을
+    보조 기준(status 'fallback')으로 쓴다. 기간 안 거래가 n건 미만이면 그대로 '기준 없음'. diag 는 기준 없음 원인 확인용
+    (기간 안 건수, 최고가 계약일, 앞뒤 창 안 건수)."""
     cx = {"lawd_cd": lawd, "molit_names": names}
     trades = T._area_trades(tcon, cx, area, bool(tcfg.get("exclude_direct_deals", True)), T._rgst_from(tcon, lawd))
     period = (tcfg.get("baselines") or {}).get("period")
@@ -362,13 +371,26 @@ def compute_basis(tcon, T, tcfg, lawd, names, area):
     yr = [t for t in trades if t["date"][:4] == period["from"][:4]] if period else []
     top = max(yr, key=lambda t: (t["amount"], t["date"])) if yr else None
     recent = trades[-1] if trades else None
-    slim = lambda t: {k: t.get(k) for k in ("date", "amount", "floor", "dong", "apt_nm")} if t else None
+    slim = lambda t: {k: t.get(k) for k in ("date", "amount", "floor", "dong", "apt_nm", "area")} if t else None
+    in_p = [t for t in trades if T._in_period(t, period)] if period else []
+    pk = max(in_p, key=lambda t: (t["amount"], t["date"])) if in_p else None
+    days = [int(tcfg.get("peak_window_days", 30)), int(tcfg.get("peak_window_fallback_days", 60))]
+    d0 = datetime.strptime(pk["date"], "%Y-%m-%d").date() if pk else None
+    diag = {"period_trades": len(in_p), "peak": slim(pk),
+            "windows": {str(d): sum(1 for t in in_p if abs((datetime.strptime(t["date"], "%Y-%m-%d").date() - d0).days) <= d) if pk else 0
+                        for d in days}}
+    if avg.get("status") != "ok" and fallback_n and len(in_p) >= int(fallback_n):
+        best = _top_n(in_p, int(fallback_n))
+        return {"status": "fallback", "note": f"고점 평균가 거래 부족 → 기간 안 거래 금액 상위 {int(fallback_n)}건 평균(보조)",
+                "avg": int(round(sum(t["amount"] for t in best) / len(best))), "count": len(best), "window_days": None, "fallback": None,
+                "period": {"from": period["from"], "to": period.get("to")}, "period_trades": b.get("count", 0),
+                "peak_year": slim(top), "recent": slim(recent), "avg_trades": [slim(t) for t in best], "diag": diag}
     return {"status": "ok" if avg.get("status") == "ok" else "none",
             "note": None if avg.get("status") == "ok" else (avg.get("note") or b.get("note") or "거래 부족"),
             "avg": avg.get("avg"), "count": avg.get("count"), "window_days": avg.get("window_days"), "fallback": avg.get("fallback"),
             "period": {"from": period["from"], "to": period.get("to")} if period else None,
             "period_trades": b.get("count", 0), "peak_year": slim(top), "recent": slim(recent),
-            "avg_trades": [slim(t) for t in (avg.get("trades") or [])]}
+            "avg_trades": [slim(t) for t in (avg.get("trades") or [])], "diag": diag}
 
 
 def refresh_basis(con, cfg):
@@ -382,7 +404,7 @@ def refresh_basis(con, cfg):
                               WHERE c.stage='keep'""").fetchall()
         for kb_no, lawd, name, umd, jibun in rows:
             st, names, note = match_molit(tcon, lawd, umd, jibun, name)
-            basis = {a["label"]: compute_basis(tcon, T, tcfg, lawd, names, a) for a in cfg["areas"]} if st == "ok" else {}
+            basis = {a["label"]: compute_basis(tcon, T, tcfg, lawd, names, a, cfg.get("basis_fallback_top_n")) for a in cfg["areas"]} if st == "ok" else {}
             with con:
                 con.execute("UPDATE profile_complexes SET match_status=?, molit_names=?, match_note=?, basis=?, basis_at=? WHERE kb_no=?",
                             (st, json.dumps(names, ensure_ascii=False), note, json.dumps(basis, ensure_ascii=False), S._now(), kb_no))
@@ -474,6 +496,32 @@ def judge(cfg, area, price, basis):
     return ("ok" if price <= basis * (1 - cfg["basis_discount"]) else "short"), pct
 
 
+def _money(v):
+    v = int(round(v))
+    if v >= 10000:
+        e, m = divmod(v, 10000)
+        return f"{e}억" + (f" {m:,}만원" if m else "")
+    if v and v % 1000 == 0:
+        return f"{v // 1000}천만원"
+    return f"{v:,}만원"
+
+
+def near_kind(cfg, area, price, basis):
+    """아깝게 미달 분류(반올림 전 값). ('가', 사유, 모자란 정도): 호가 범위 안, 기준가 대비 -near_pct% 이상 -할인율 미만.
+    ('나', …): 기준가 대비 -할인율 이상인데 호가가 상한 초과 상한+near_over_eok 이하. 해당 없으면 None."""
+    if not basis or price is None:
+        return None
+    lo, hi = S.to_manwon(area["price_min_eok"]), S.to_manwon(area["price_max_eok"])
+    pct = _pct(price, basis)
+    need = cfg["basis_discount"] * 100
+    deep = price <= basis * (1 - cfg["basis_discount"])
+    if lo <= price <= hi and not deep and pct <= -float(cfg["near_pct"]):
+        return "가", "하락률 부족", f"하락률 {need + pct:.1f}%p 부족"
+    if deep and hi < price <= hi + S.to_manwon(cfg["near_over_eok"]):
+        return "나", "호가 범위 초과", f"호가 {_money(price - hi)} 초과"
+    return None
+
+
 def _shown_round(con):
     have = {r[1] for r in con.execute("PRAGMA table_info(scan_rounds)")}
     cols = ", ".join(c if c in have else f"NULL AS {c}" for c in
@@ -484,14 +532,15 @@ def _shown_round(con):
 
 
 def payload(name, con=None):
-    """대시보드·MCP·시트용 결과. complexes(충족 단지, 기준가 대비 % 오름차순), undecided(하락률 판정 불가), near(아깝게 빠짐)."""
+    """대시보드·MCP·시트용 결과. complexes(충족 단지, 기준가 대비 % 오름차순), undecided(하락률 판정 불가),
+    near(아깝게 미달, 가·나 구분 줄마다 사유·모자란 정도), all_rows(조회 대상 단지·평형 전부)."""
     cfg = load_profile(name)
     own = con is None
     if own:
         path = db_path(name)
         if not os.path.exists(path):
             return {"profile": name, "title": cfg["title"], "condition_text": condition_text(cfg), "round": None,
-                    "complexes": [], "undecided": [], "near": [], "funnel": {}}
+                    "complexes": [], "undecided": [], "near": [], "all_rows": [], "funnel": {}}
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
     try:
         return _payload(cfg, con)
@@ -503,22 +552,24 @@ def payload(name, con=None):
 def _payload(cfg, con):
     rnd = _shown_round(con)
     base = {"profile": cfg["profile"], "title": cfg["title"], "condition_text": condition_text(cfg), "round": rnd,
-            "basis_rule": basis_rule_text(), "funnel": {gu: district_counts(con, cfg, lawd) for lawd, gu in cfg["districts"].items()}}
+            "basis_rule": basis_rule_text(cfg), "funnel": {gu: district_counts(con, cfg, lawd) for lawd, gu in cfg["districts"].items()}}
     if not rnd:
-        return dict(base, complexes=[], undecided=[], near=[])
+        return dict(base, complexes=[], undecided=[], near=[], all_rows=[])
     rid = rnd["id"]
     res = {no: (st, req) for no, st, req in con.execute("SELECT naver_no, status, requests FROM scan_results WHERE round_id=?", (rid,))}
     base["round"].update({"complexes_tried": len(res), "complexes_done": sum(1 for s, _ in res.values() if s == "ok")})
     rows = con.execute("""SELECT c.kb_no, c.lawd_cd, c.dong_name, c.name, c.households, c.build_year, c.naver_no, c.kb_prices, c.labels,
                                  p.approval_date, p.match_status, p.molit_names, p.match_note, p.basis
                           FROM scan_complexes c JOIN profile_complexes p ON p.kb_no=c.kb_no WHERE c.stage='keep' AND c.naver_no IS NOT NULL""").fetchall()
+    kinds = {"가": f"호가 범위 안, 기준가 대비 -{cfg['near_pct']:g}% 이상 -{cfg['basis_discount'] * 100:g}% 미만",
+             "나": f"기준가 대비 -{cfg['basis_discount'] * 100:g}% 이상, 호가 상한 초과 {_money(S.to_manwon(cfg['near_over_eok']))} 이내"}
     units_by = {}
     for r in con.execute("""SELECT naver_no, area_label, dong, floor_text, floor, direction, price, price_max, tenant, tenant_check, low_floor,
                                    rep_article_no, exposure_date, type_name, excl_area FROM scan_units WHERE round_id=? ORDER BY price""", (rid,)):
         units_by.setdefault((r[0], r[1]), []).append(dict(zip(("naver_no", "area_label", "dong", "floor_text", "floor", "direction", "price",
                                                                 "price_max", "tenant", "check", "low", "rep_article_no", "exposure_date",
                                                                 "type_name", "excl_area"), r)))
-    complexes, undecided, near = [], [], []
+    complexes, undecided, near, all_rows = [], [], [], []
     for kb_no, lawd, dong, nm, hh, by, no, kbp, labels, appr, mst, mnames, mnote, basis in rows:
         basis = json.loads(basis or "{}")
         kbp = json.loads(kbp or "{}")
@@ -527,76 +578,139 @@ def _payload(cfg, con):
             if a["label"] not in json.loads(labels or "[]"):
                 continue
             b = basis.get(a["label"]) or {}
-            bavg = b.get("avg") if mst == "ok" and b.get("status") == "ok" else None
+            bavg = b.get("avg") if mst == "ok" and b.get("status") in ("ok", "fallback") else None
             reason = None if bavg else ("매칭 확인 필요" if mst != "ok" else "기준 없음")
             units = []
             for u in units_by.get((no, a["label"]), []):
                 verdict, pct = judge(cfg, a, u["price"], bavg)
+                nk = near_kind(cfg, a, u["price"], bavg)
                 units.append(dict(u, verdict=verdict, pct=pct, url=S.ARTICLE_LINK.format(u["rep_article_no"]) if u.get("rep_article_no") else None,
-                                  direction_ko=DIR_KO.get(u.get("direction") or "", u.get("direction"))))
+                                  direction_ko=DIR_KO.get(u.get("direction") or "", u.get("direction")),
+                                  near_kind=nk[0] if nk else None, near_reason=nk[1] if nk else None, near_gap=nk[2] if nk else None))
             ok = [u for u in units if u["verdict"] == "ok"]
             row = {"kb_no": kb_no, "naver_no": no, "gu": cfg["districts"].get(lawd, ""), "dong_name": dong, "name": nm, "households": hh,
                    "build_year": by, "approval_date": appr, "area_label": a["label"], "kb_mid": (kbp.get(a["label"]) or {}).get("mid"),
                    "match_status": mst, "molit_names": json.loads(mnames or "[]"), "match_note": mnote,
                    "basis": bavg, "basis_count": b.get("count"), "basis_window": b.get("window_days"), "basis_status": reason or "ok",
+                   "basis_kind": "fallback" if bavg and b.get("status") == "fallback" else ("peak" if bavg else None),
+                   "basis_trades": (b.get("avg_trades") or []) if bavg else [], "basis_diag": b.get("diag"),
                    "peak_year": b.get("peak_year"), "recent": b.get("recent"), "scanned": scanned,
                    "naver_url": S.COMPLEX_LINK.format(no)}
+            all_rows.append(row)
             if ok:
                 ten = [u["price"] for u in ok if u["tenant"]]
                 complexes.append(dict(row, count=len(ok), min_price=ok[0]["price"], min_pct=_pct(ok[0]["price"], bavg),
                                       tenant_min_price=min(ten) if ten else None, units=ok))
-            in_range = [u for u in units if u["verdict"] in ("undecided", "short")]
             if reason and [u for u in units if u["verdict"] == "undecided"]:
                 und = [u for u in units if u["verdict"] == "undecided"]
                 undecided.append(dict(row, reason=reason, count=len(und), min_price=und[0]["price"], units=und))
-            if bavg:
-                short = [u for u in in_range if u["verdict"] == "short" and u["pct"] is not None and u["pct"] <= -5]
-                deep_out = [u for u in units if u["verdict"] == "out" and u["pct"] is not None and u["pct"] <= -cfg["basis_discount"] * 100]
-                if short or deep_out:
-                    near.append(dict(row, short=short, deep_out=deep_out))
+            for k in ("가", "나"):
+                nu = [u for u in units if u["near_kind"] == k]
+                if not nu:
+                    continue
+                best = min(nu, key=lambda u: (u["pct"], u["price"])) if k == "가" else min(nu, key=lambda u: (u["price"], u["pct"]))
+                near.append(dict(row, kind=k, kind_text=kinds[k], reason=best["near_reason"], gap=best["near_gap"], count=len(nu),
+                                 min_price=min(u["price"] for u in nu), best_price=best["price"], best_pct=best["pct"], units=nu))
     complexes.sort(key=lambda r: (r["min_pct"], r["min_price"]))
+    near.sort(key=lambda r: (r["kind"], r["best_pct"], r["best_price"]))
     undecided.sort(key=lambda r: (r["gu"], r["name"] or ""))
-    return dict(base, complexes=complexes, undecided=undecided, near=near)
+    return dict(base, complexes=complexes, undecided=undecided, near=near, all_rows=all_rows)
 
 
-def basis_rule_text():
+def basis_rule_text(cfg=None):
     import realestate_trades as T
     tcfg = T.load_config()
     p = (tcfg.get("baselines") or {}).get("period") or {}
-    return (f"기준가 = {p.get('label', '')}({p.get('from')}~{p.get('to')}) 고점 평균가: 그 기간 최고가 거래 계약일 앞뒤 "
+    text = (f"기준가 = {p.get('label', '')}({p.get('from')}~{p.get('to')}) 고점 평균가: 그 기간 최고가 거래 계약일 앞뒤 "
             f"{tcfg.get('peak_window_days', 30)}일 안 거래 평균, {tcfg.get('peak_window_min_trades', 3)}건 미만이면 "
-            f"{tcfg.get('peak_window_fallback_days', 60)}일, 그래도 모자라면 '기준 없음'. 해제·직거래 제외")
+            f"{tcfg.get('peak_window_fallback_days', 60)}일")
+    n = (cfg or {}).get("basis_fallback_top_n")
+    if n:
+        text += (f", 그래도 모자라면 보조 기준(그 기간 거래 금액 상위 {int(n)}건 평균, '보조' 표시), "
+                 f"기간 안 거래가 {int(n)}건 미만이면 '기준 없음'")
+    else:
+        text += ", 그래도 모자라면 '기준 없음'"
+    return text + ". 해제·직거래 제외"
+
+
+def _floor(u):
+    return u.get("floor_text") or (f"{u['floor']}층" if u.get("floor") is not None else "")
+
+
+def _type(u):
+    ex = u.get("excl_area")
+    return f"{u.get('type_name') or ''} (전용 {ex:g}㎡)".strip() if ex is not None else (u.get("type_name") or "")
+
+
+def _basis_cell(r):
+    return None if r["basis"] is None else (f"{r['basis'] / 10000:.2f} 보조" if r.get("basis_kind") == "fallback" else round(r["basis"] / 10000, 2))
+
+
+def _basis_trades_text(r):
+    return " / ".join(f"{t['date']} {t.get('floor') or '-'}층 {t['amount'] / 10000:.2f}억" for t in r.get("basis_trades") or [])
 
 
 def _sheet_values(cfg, p):
     e = _eok
     pc = lambda v: None if v is None else round(v, 1)
     head = ["구", "동", "단지명", "세대수", "준공연도", "KB 일반가(억)", "기준가(억)", "기준가 거래 건수", "2026년 최고가(억)", "최고가 계약월",
-            "충족 매물 수", "최저 호가(억)", "기준가 대비(%)", "세 낀 매물 최저 호가(억)", "최근 실거래(억)", "최근 실거래 일자", "네이버 단지 링크"]
-    cx = [head] + [[r["gu"], r["dong_name"], r["name"], r["households"], r["build_year"], e(r["kb_mid"]), e(r["basis"]), r["basis_count"],
+            "충족 매물 수", "최저 호가(억)", "기준가 대비(%)", "세 낀 매물 최저 호가(억)", "최근 실거래(억)", "최근 실거래 일자", "네이버 단지 링크",
+            "보조 기준에 쓴 거래(계약일 층 금액)"]
+    cx = [head] + [[r["gu"], r["dong_name"], r["name"], r["households"], r["build_year"], e(r["kb_mid"]), _basis_cell(r), r["basis_count"],
                     e((r["peak_year"] or {}).get("amount")), ((r["peak_year"] or {}).get("date") or "")[:7], r["count"], e(r["min_price"]),
                     pc(r["min_pct"]), e(r["tenant_min_price"]), e((r["recent"] or {}).get("amount")), (r["recent"] or {}).get("date"),
-                    r["naver_url"]] for r in p["complexes"]]
-    uh = ["구", "단지명", "동", "층", "향", "호가(억)", "기준가(억)", "기준가 대비(%)", "세 낀", "딱지", "최초 등록(묶음 기준)", "매물 링크"]
+                    r["naver_url"], _basis_trades_text(r) if r.get("basis_kind") == "fallback" else ""] for r in p["complexes"]]
+    if not p["complexes"]:
+        cx.append(["충족 단지 없음"])
+    uh = ["구", "단지명", "타입", "동", "층", "향", "호가(억)", "기준가(억)", "기준가 대비(%)", "세 낀", "딱지", "최초 등록(묶음 기준)", "매물 링크"]
+    tags = lambda u: ", ".join(x for x in ("저층" if u["low"] else "", "확인 필요" if u["check"] else "") if x)
     us = [uh]
     for r in p["complexes"]:
         for u in r["units"]:
-            tags = ", ".join(x for x in ("저층" if u["low"] else "", "확인 필요" if u["check"] else "") if x)
-            us.append([r["gu"], r["name"], u["dong"], u["floor_text"] or (f"{u['floor']}층" if u["floor"] is not None else ""), u["direction_ko"],
-                       e(u["price"]), e(r["basis"]), pc(u["pct"]), "세 낀" if u["tenant"] else "일반", tags, u["exposure_date"], u["url"]])
+            us.append([r["gu"], r["name"], _type(u), u["dong"], _floor(u), u["direction_ko"], e(u["price"]), _basis_cell(r), pc(u["pct"]),
+                       "세 낀" if u["tenant"] else "일반", tags(u), u["exposure_date"], u["url"]])
+    if len(us) == 1:
+        us.append(["충족 매물 없음"])
+    nh = ["구분", "구", "단지명", "미달 사유", "모자란 정도", "타입", "동", "층", "향", "호가(억)", "기준가(억)", "기준가 대비(%)",
+          "세 낀", "딱지", "매물 링크", "보조 기준에 쓴 거래(계약일 층 금액)"]
+    ns = [nh]
+    for r in p["near"]:
+        for u in r["units"]:
+            ns.append([f"{r['kind']}) {r['kind_text']}", r["gu"], r["name"], u["near_reason"], u["near_gap"], _type(u), u["dong"], _floor(u),
+                       u["direction_ko"], e(u["price"]), _basis_cell(r), pc(u["pct"]), "세 낀" if u["tenant"] else "일반", tags(u), u["url"],
+                       _basis_trades_text(r) if r.get("basis_kind") == "fallback" else ""])
+    if len(ns) == 1:
+        ns.append(["아깝게 미달 매물 없음"])
     rnd = p["round"] or {}
     info = [["항목", "내용"], ["스캔 일시", rnd.get("finished_at") or rnd.get("started_at") or ""], ["회차 상태", rnd.get("status") or ""],
             ["조건", p["condition_text"]], ["판정", f"전용 {', '.join(a['label'] for a in cfg['areas'])}㎡ 매물이 호가 범위 안이고 "
                                                  f"호가 ≤ 기준가 × {1 - cfg['basis_discount']:g} 이면 충족(반올림 전 값으로 판정)"],
+            ["아깝게 미달", f"가) 호가 범위 안, 기준가 대비 -{cfg['near_pct']:g}% 이상 -{cfg['basis_discount'] * 100:g}% 미만 / "
+                         f"나) 기준가 대비 -{cfg['basis_discount'] * 100:g}% 이상, 호가가 상한 초과 {_money(S.to_manwon(cfg['near_over_eok']))} 이내"],
             ["기준가 정의", p["basis_rule"]],
             ["자료 출처", "단지·세대수·사용승인일·KB 일반가: KB부동산(api.kbland.kr 비공식) / 실거래: 국토교통부 아파트 매매 실거래가 / "
                       "매물: 네이버 부동산(fin.land.naver.com)"],
-            ["같은 집·세 낀·딱지", "같은 집 합치기·세 낀 매물(설명 키워드)·확인 필요(입주 가능 표기)·저층 딱지는 매물 추적과 같은 규칙"], [], ["하락률 판정 불가 단지"],
-            ["구", "단지명", "사유", "호가 범위 안 매물 수", "최저 호가(억)", "국토부 매칭 메모", "네이버 단지 링크"]]
-    info += [[r["gu"], r["name"], r["reason"], r["count"], e(r["min_price"]), r["match_note"] or "", r["naver_url"]] for r in p["undecided"]]
+            ["같은 집·세 낀·딱지", "같은 집 합치기·세 낀 매물(설명 키워드)·확인 필요(입주 가능 표기)·저층 딱지는 매물 추적과 같은 규칙"], [], ["보조 기준을 쓴 단지"],
+            ["구", "단지명", "평형", "보조 기준가(억)", "쓴 거래(계약일 층 금액)", "기간 안 거래 수", "최고가 계약일", "앞뒤 30일 건수", "앞뒤 60일 건수"]]
+    fb = [r for r in p.get("all_rows") or [] if r.get("basis_kind") == "fallback"]
+    for r in fb:
+        d = r.get("basis_diag") or {}
+        w = d.get("windows") or {}
+        info.append([r["gu"], r["name"], f"{r['area_label']}㎡", e(r["basis"]), _basis_trades_text(r), d.get("period_trades"),
+                     (d.get("peak") or {}).get("date"), w.get("30"), w.get("60")])
+    if not fb:
+        info.append(["없음"])
+    info += [[], ["하락률 판정 불가 단지"],
+             ["구", "단지명", "사유", "호가 범위 안 매물 수", "최저 호가(억)", "기간 안 거래 수", "최고가 계약일", "앞뒤 30일 건수", "앞뒤 60일 건수",
+              "국토부 매칭 메모", "네이버 단지 링크"]]
+    for r in p["undecided"]:
+        d = r.get("basis_diag") or {}
+        w = d.get("windows") or {}
+        info.append([r["gu"], r["name"], r["reason"], r["count"], e(r["min_price"]), d.get("period_trades"), (d.get("peak") or {}).get("date"),
+                     w.get("30"), w.get("60"), r["match_note"] or "", r["naver_url"]])
     if not p["undecided"]:
         info.append(["없음"])
-    return {"후보 단지": cx, "충족 매물": us, "조건·기준": info}
+    return {"후보 단지": cx, "충족 매물": us, "아깝게 미달": ns, "조건·기준": info}
 
 
 def _gc():
@@ -653,7 +767,7 @@ def ensure_sheet(cfg):
 
 
 def write_sheet(cfg, p):
-    """시트의 3개 탭만 통째로 바꾼다. 다른 탭은 건드리지 않는다(처음 만든 시트의 빈 기본 탭만 지움)."""
+    """시트의 SHEET_TABS 탭만 통째로 바꾼다. 다른 탭은 건드리지 않는다(처음 만든 시트의 기본 탭과 내용 없는 '시트1'만 지움)."""
     sid, created = ensure_sheet(cfg)
     sh = _gc().open_by_key(sid)
     data = _sheet_values(cfg, p)
@@ -670,10 +784,11 @@ def write_sheet(cfg, p):
             ws.resize(rows=len(values) + 10, cols=ncols)
         ws.update(values=values, range_name="A1", value_input_option="RAW")
         ws.freeze(rows=1)
-    if created:
-        for t, ws in existing.items():
-            if t not in SHEET_TABS and len(sh.worksheets()) > 1:
-                sh.del_worksheet(ws)
+    for t, ws in existing.items():
+        if t in SHEET_TABS or len(sh.worksheets()) <= 1:
+            continue
+        if created or (t in ("시트1", "Sheet1") and not any(any(c for c in r) for r in ws.get_all_values())):
+            sh.del_worksheet(ws)
     return sid, created
 
 
@@ -683,6 +798,11 @@ def summary_text(cfg, p, sheet_note=""):
     lines = [f"[부동산] {cfg['title']} 스캔 {st} — 충족 {len(p['complexes'])}곳", p["condition_text"]]
     for r in p["complexes"][:10]:
         lines.append(f"· {r['gu'].replace('구', '')} {r['name']} 최저 {r['min_price'] / 10000:.2f}억 (기준가 대비 {r['min_pct']:.1f}%, {r['count']}건)")
+    for k in ("가", "나"):
+        rows = [r for r in p["near"] if r["kind"] == k]
+        if rows:
+            lines.append(f"아깝게 미달 {k}) {len(rows)}곳: " + ", ".join(
+                f"{r['name']} {r['best_price'] / 10000:.2f}억({r['best_pct']:.1f}%, {r['gap']})" for r in rows[:6]))
     if p["undecided"]:
         lines.append(f"하락률 판정 불가 {len(p['undecided'])}곳: " + ", ".join(r["name"] for r in p["undecided"][:8]))
     if rnd.get("message"):
@@ -710,7 +830,7 @@ def run_report(name, no_sheet=False, no_telegram=False):
         except Exception as e:
             sheet_note = f"시트 갱신 실패: {type(e).__name__}: {str(e)[:160]}"
             print(sheet_note, flush=True)
-    print(f"충족 {len(p['complexes'])}곳, 판정 불가 {len(p['undecided'])}곳, 아깝게 빠짐 {len(p['near'])}곳", flush=True)
+    print(f"충족 {len(p['complexes'])}곳, 판정 불가 {len(p['undecided'])}곳, 아깝게 미달 {len(p['near'])}줄", flush=True)
     if not no_telegram:
         import realestate_trades as T
         T.tg_send(summary_text(cfg, p, sheet_note))

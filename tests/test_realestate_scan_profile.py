@@ -61,6 +61,41 @@ class StageTest(unittest.TestCase):
 
 
 class JudgeTest(unittest.TestCase):
+    def test_near_kind_boundaries(self):
+        c = prof()
+        a = c["areas"][0]
+        nk = lambda price, basis: (P.near_kind(c, a, price, basis) or (None,))[0::2] if P.near_kind(c, a, price, basis) else None
+        self.assertIsNone(P.near_kind(c, a, 180000, 200000))
+        self.assertEqual(nk(175000, 190000), ("가", "하락률 2.1%p 부족"))
+        self.assertIsNone(P.near_kind(c, a, 175000, 182000))
+        self.assertEqual(nk(181000, 202000), ("나", "호가 1천만원 초과"))
+        self.assertEqual(nk(185000, 210000), ("나", "호가 5천만원 초과"))
+        self.assertIsNone(P.near_kind(c, a, 185100, 210000))
+        self.assertIsNone(P.near_kind(c, a, 184000, 195000))
+        self.assertIsNone(P.near_kind(c, a, 176000, None))
+
+    def test_fallback_basis_top3(self):
+        import types
+        try:
+            import realestate_trades as T
+        except ImportError:
+            self.skipTest("대시보드 파이썬에서만")
+        trades = [{"date": d, "amount": v, "floor": f, "dong": None, "apt_nm": "가상", "area": 59.9} for d, v, f in
+                  (("2026-02-06", 191500, 8), ("2026-03-21", 190000, 6), ("2026-05-01", 180000, 3), ("2026-07-03", 190000, 13),
+                   ("2026-09-29", 194000, 10), ("2026-10-15", 199000, 4))]
+        fake = types.SimpleNamespace(_area_trades=lambda *a: list(trades), _rgst_from=lambda *a: None, _baseline=T._baseline, _in_period=T._in_period)
+        tcfg = {"baselines": {"period": {"label": "p", "from": "2026-01", "to": "2026-09"}}, "peak_window_days": 30,
+                "peak_window_fallback_days": 60, "peak_window_min_trades": 3}
+        area = {"label": "59", "excl_min": 59.0, "excl_max": 60.0}
+        none = P.compute_basis(None, fake, tcfg, "11111", ["가상"], area)
+        self.assertEqual((none["status"], none["diag"]["period_trades"], none["diag"]["windows"], none["diag"]["peak"]["date"]),
+                         ("none", 5, {"30": 1, "60": 1}, "2026-09-29"))
+        fb = P.compute_basis(None, fake, tcfg, "11111", ["가상"], area, 3)
+        self.assertEqual((fb["status"], fb["avg"], fb["count"]), ("fallback", round((194000 + 191500 + 190000) / 3), 3))
+        self.assertEqual([t["date"] for t in fb["avg_trades"]], ["2026-09-29", "2026-02-06", "2026-03-21"])
+        del trades[1:4]
+        self.assertEqual(P.compute_basis(None, fake, tcfg, "11111", ["가상"], area, 3)["status"], "none")
+
     def test_judge_rules_unrounded(self):
         c, a = prof(), prof()["areas"][0]
         basis = 190000
@@ -164,7 +199,7 @@ class PayloadTest(unittest.TestCase):
 
     def test_payload_groups(self):
         with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
-                mock.patch.object(P, "basis_rule_text", lambda: "규칙"):
+                mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"):
             d = P._payload(self.cfg, self.con)
         self.assertEqual([r["name"] for r in d["complexes"]], ["가상A"])
         r = d["complexes"][0]
@@ -172,16 +207,39 @@ class PayloadTest(unittest.TestCase):
         self.assertAlmostEqual(r["min_pct"], (172000 / 195000 - 1) * 100)
         self.assertEqual([u["rep_article_no"] for u in r["units"]], ["a1", "a2"])
         self.assertEqual([(u["name"], u["reason"], u["count"]) for u in d["undecided"]], [("가상B", "매칭 확인 필요", 1)])
-        near = d["near"][0]
-        self.assertEqual([u["rep_article_no"] for u in near["short"]], ["a3"])
-        self.assertEqual([u["rep_article_no"] for u in near["deep_out"]], ["a4"])
+        self.assertEqual([(r["name"], r["kind"], r["reason"], r["gap"], [u["rep_article_no"] for u in r["units"]]) for r in d["near"]],
+                         [("가상A", "가", "하락률 부족", "하락률 1.3%p 부족", ["a3"])])
+        self.assertEqual(d["complexes"][0]["basis_kind"], "peak")
+
+    def test_fallback_basis_and_over_range(self):
+        b = {"59": {"status": "fallback", "avg": 210000, "count": 3, "avg_trades": [{"date": "2026-09-01", "amount": 212000, "floor": 9}]}}
+        self.con.execute("UPDATE profile_complexes SET match_status='ok', molit_names='[\"가상B\"]', basis=? WHERE kb_no='k2'", (json.dumps(b),))
+        S.save_result(self.con, self.rid, {"naver_no": "902", "kb_no": "k2"}, "ok", 2, 1.0, 2,
+                      [dict(unit_id="b1", price=176000, price_max=176000, excl_area=59.91, type_name="59.91B", tenant=False, check=False, low=False,
+                            dong="1", floor_text="3/9", floor=3, direction="SS", rep_article_no="b1", article_nos=["b1"], exposure_date=None,
+                            area_label="59", entrance=None, struct_check=False),
+                       dict(unit_id="b2", price=184000, price_max=184000, excl_area=59.78, type_name="59.78A", tenant=False, check=False, low=False,
+                            dong="2", floor_text="7/9", floor=7, direction="SS", rep_article_no="b2", article_nos=["b2"], exposure_date=None,
+                            area_label="59", entrance=None, struct_check=False)], "")
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
+                mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"):
+            d = P._payload(self.cfg, self.con)
+        r = [x for x in d["complexes"] if x["name"] == "가상B"][0]
+        self.assertEqual((r["basis_kind"], r["basis"], [u["rep_article_no"] for u in r["units"]]), ("fallback", 210000, ["b1"]))
+        self.assertEqual(P._basis_cell(r), "21.00 보조")
+        nb = [x for x in d["near"] if x["kind"] == "나"]
+        self.assertEqual([(x["name"], x["gap"], x["units"][0]["type_name"]) for x in nb], [("가상B", "호가 4천만원 초과", "59.78A")])
+        tabs = P._sheet_values(self.cfg, d)
+        self.assertEqual(tuple(tabs), P.SHEET_TABS)
+        self.assertIn("59.78A (전용 59.78㎡)", tabs["아깝게 미달"][1:][-1])
+        self.assertTrue(any("2026-09-01 9층 21.20억" in str(c) for c in tabs["후보 단지"][1]))
 
     def test_sorted_by_pct_ascending(self):
         b = {"59": {"status": "ok", "avg": 200000, "count": 3}}
         self.con.execute("UPDATE profile_complexes SET match_status='ok', molit_names='[\"가상B\"]', basis=? WHERE kb_no='k2'", (json.dumps(b),))
         self.con.commit()
         with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
-                mock.patch.object(P, "basis_rule_text", lambda: "규칙"):
+                mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"):
             d = P._payload(self.cfg, self.con)
         self.assertEqual([r["name"] for r in d["complexes"]], ["가상B", "가상A"])
         self.assertLess(d["complexes"][0]["min_pct"], d["complexes"][1]["min_pct"])
