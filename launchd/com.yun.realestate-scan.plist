@@ -9,6 +9,7 @@
         <string>/bin/sh</string>
         <string>/Users/yun/investment_dashboard/scripts/realestate_scan.sh</string>
         <string>--new</string>
+        <string>--with-profiles</string>
     </array>
     <key>WorkingDirectory</key>
     <string>/Users/yun/investment_dashboard</string>

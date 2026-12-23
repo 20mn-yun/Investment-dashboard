@@ -27,7 +27,7 @@ import realestate_scan as S
 
 PROFILE_DEFAULTS = {"min_households": 1000, "min_approval_date": None, "entrance": None, "basis_discount": 0.10,
                     "max_naver_requests": 500, "sheet_env": None, "sheet_title": None, "title": None,
-                    "basis_fallback_top_n": None, "near_pct": 5, "near_over_eok": 0.5}
+                    "basis_fallback_top_n": None, "near_pct": 5, "near_over_eok": 0.5, "kb_filter": True, "fixed_list": False}
 SHEET_TABS = ("후보 단지", "충족 매물", "아깝게 미달", "조건·기준")
 DIR_KO = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향",
           "SE": "남동향", "SW": "남서향", "NE": "북동향", "NW": "북서향"}
@@ -69,6 +69,9 @@ def connect(name):
         CREATE TABLE IF NOT EXISTS profile_complexes (
             kb_no TEXT PRIMARY KEY, approval_date TEXT, jibun TEXT, umd_cd TEXT, umd_nm TEXT, info_at TEXT,
             filter_step TEXT, match_status TEXT, molit_names TEXT, match_note TEXT, basis TEXT, basis_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS profile_fixed (
+            kb_no TEXT PRIMARY KEY, lawd_cd TEXT, name TEXT, households INTEGER, approval_date TEXT, selected_on TEXT NOT NULL
         );
     """)
     con.commit()
@@ -145,6 +148,8 @@ def stage_for(cfg, hh, approval, prices):
             return "drop", "approval", "사용승인일 모름(KB)"
         if (approval if len(approval) == 10 else approval + "-12-31") < since:
             return "drop", "approval", f"준공 {approval}"
+    if not cfg.get("kb_filter", True):
+        return "keep", "ok", ""
     labels, notes = [], []
     for a in cfg["areas"]:
         p = prices.get(a["label"])
@@ -161,9 +166,17 @@ def stage_for(cfg, hh, approval, prices):
     return "keep", "ok", "; ".join(notes)
 
 
-def run_kb(name, refresh=False, dry=False):
+def run_kb(name, refresh=False, dry=False, reselect=False):
+    """fixed_list 프로필은 고정 목록 단지만 KB 평형 시세(·없으면 타입)를 받는다(구 전체 훑기 없음). 고정 목록을 다시 고르는 것은
+    reselect(명령 --reselect)일 때만: 구 전체를 훑어 세대수·사용승인일을 통과한 단지로 목록을 바꾼다."""
     import realestate_kb
     cfg = load_profile(name)
+    if cfg.get("fixed_list") and not reselect:
+        con = connect(name)
+        n = con.execute("SELECT COUNT(*) FROM profile_fixed").fetchone()[0]
+        con.close()
+        if not n:
+            raise ProfileError("고정 단지 목록이 비어 있음 — 목록을 고르려면 kb <이름> --reselect 를 직접 실행")
     locks = [S._Lock(S.TRADES_LOCK_PATH, cfg["lock_wait_sec"]), S._Lock(S.KB_LOCK_PATH, cfg["lock_wait_sec"])]
     for lk in locks:
         if not lk.acquire():
@@ -172,10 +185,91 @@ def run_kb(name, refresh=False, dry=False):
             print(f"다른 부동산 작업이 진행 중({os.path.basename(lk.path)}) — 잠금 대기 시간 초과로 이번 KB 단계는 건너뜀", flush=True)
             return 4
     try:
-        return _run_kb(cfg, realestate_kb, refresh, dry)
+        if cfg.get("fixed_list") and not reselect:
+            return _run_kb_fixed(cfg, realestate_kb, refresh)
+        rc = _run_kb(cfg, realestate_kb, refresh, dry)
+        if rc == 0 and cfg.get("fixed_list") and not dry:
+            con = connect(name)
+            n = save_fixed(con, cfg, datetime.now().strftime("%Y-%m-%d"))
+            con.close()
+            print(f"고정 단지 목록을 다시 고름: {n}곳", flush=True)
+        return rc
     finally:
         for lk in locks:
             lk.release()
+
+
+def fixed_rows(con):
+    return [dict(zip(("kb_no", "lawd_cd", "name", "households", "approval_date", "selected_on"), r)) for r in
+            con.execute("SELECT kb_no, lawd_cd, name, households, approval_date, selected_on FROM profile_fixed ORDER BY lawd_cd, name")]
+
+
+def save_fixed(con, cfg, day):
+    """세대수·사용승인일 조건을 통과한 단지(설정한 구 안)로 고정 목록을 통째로 바꾼다. 고른 단지 수."""
+    rows = con.execute("""SELECT c.kb_no, c.lawd_cd, c.name, c.households, p.approval_date FROM scan_complexes c
+                          JOIN profile_complexes p ON p.kb_no=c.kb_no""").fetchall()
+    keep = [r for r in rows if r[1] in cfg["districts"] and stage_for(dict(cfg, kb_filter=False), r[3], r[4], {})[1] == "ok"]
+    with con:
+        con.execute("DELETE FROM profile_fixed")
+        con.executemany("INSERT INTO profile_fixed VALUES (?,?,?,?,?,?)", [(*r, day) for r in keep])
+    return len(keep)
+
+
+def _run_kb_fixed(cfg, realestate_kb, refresh):
+    """고정 목록 단지만: 타입(네이버 번호)이 없으면 typInfo, 평형 시세가 20시간 지났으면 mpriByType. 단지 목록·기본정보 요청 없음.
+    kb_filter 가 꺼져 있으면 KB 일반가는 표의 참고 값일 뿐 거르지 않는다."""
+    con = connect(cfg["profile"])
+    kb = realestate_kb.KB()
+    t0 = time.time()
+    counts = {"list": 0, "main": 0, "type": 0, "price": 0}
+    fixed = fixed_rows(con)
+    try:
+        with con:
+            con.execute(f"UPDATE scan_complexes SET stage='drop', stage_note='고정 목록 밖' WHERE stage='keep' AND kb_no NOT IN "
+                        f"({','.join('?' * len(fixed))})", [f["kb_no"] for f in fixed])
+        for f in fixed:
+            kb_no = f["kb_no"]
+            has_types, price_at, prices = con.execute("SELECT types IS NOT NULL, price_at, kb_prices FROM scan_complexes WHERE kb_no=?",
+                                                      (kb_no,)).fetchone()
+            if refresh or not has_types:
+                counts["type"] += 1
+                tinfo, err = _kb_get(kb, realestate_kb, "/land-complex/complex/typInfo", kb_no, "타입 정보")
+                if not err:
+                    tinfo = tinfo or []
+                    codes = [str(t.get("네이버단지코드")) for t in tinfo if t.get("네이버단지코드")]
+                    types = [{"excl": t.get("전용면적"), "name": t.get("주택형타입내용"), "households": S._int(t.get("세대수"))} for t in tinfo]
+                    with con:
+                        con.execute("UPDATE scan_complexes SET naver_no=?, types=? WHERE kb_no=?",
+                                    (max(set(codes), key=codes.count) if codes else None, json.dumps(types, ensure_ascii=False), kb_no))
+            prices = json.loads(prices or "{}")
+            if refresh or not S._fresh(price_at, hours=S.PRICE_TTL_HOURS):
+                counts["price"] += 1
+                items, err = _kb_get(kb, realestate_kb, "/land-complex/complex/mpriByType", kb_no, "평형 시세")
+                if not err:
+                    prices = S.kb_prices_for(cfg, items or [])
+                    with con:
+                        con.execute("UPDATE scan_complexes SET kb_prices=?, price_at=? WHERE kb_no=?",
+                                    (json.dumps(prices, ensure_ascii=False), S._now(), kb_no))
+            hh, = con.execute("SELECT households FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+            st, step, note = stage_for(cfg, hh, f["approval_date"], {a["label"]: prices[a["label"]] for a in cfg["areas"] if a["label"] in prices})
+            naver_no = con.execute("SELECT naver_no FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()[0]
+            if st == "keep" and not naver_no:
+                st, step, note = "drop", "naver_no", "네이버 단지 번호 없음(KB)"
+            labels = [a["label"] for a in cfg["areas"]] if not cfg.get("kb_filter", True) else [a["label"] for a in cfg["areas"] if a["label"] in prices]
+            _set_stage(con, kb_no, st, step, note, labels if st == "keep" else [])
+    except realestate_kb.KBBlocked as e:
+        print(f"KB 차단 응답으로 멈춤: {e} (요청 {kb.requests}회, {time.time() - t0:.0f}초)", flush=True)
+        _write_stage_stat(cfg, {"at": S._now(), "requests": kb.requests, "seconds": round(time.time() - t0, 1), "blocked": str(e)[:200]})
+        return 3
+    secs = time.time() - t0
+    print(f"KB 단계(고정 목록 {len(fixed)}곳) 끝: 요청 {kb.requests}회(단지 목록 {counts['list']}, 기본정보 {counts['main']}, "
+          f"타입 {counts['type']}, 시세 {counts['price']}), {secs:.0f}초", flush=True)
+    _write_stage_stat(cfg, {"at": S._now(), "requests": kb.requests, "seconds": round(secs, 1), "detail": counts})
+    n = refresh_basis(con, cfg)
+    print(f"기준가 계산: 단지 {n}개", flush=True)
+    est = estimate(con, cfg)
+    print(f"네이버 조회 대상 단지 {est['complexes']}개, 예상 요청 약 {est['requests']}회(상한 {cfg['max_naver_requests']}회)", flush=True)
+    return 0
 
 
 def _kb_get(kb, realestate_kb, path, kb_no, what):
@@ -540,7 +634,8 @@ def payload(name, con=None):
         path = db_path(name)
         if not os.path.exists(path):
             return {"profile": name, "title": cfg["title"], "condition_text": condition_text(cfg), "round": None,
-                    "complexes": [], "undecided": [], "near": [], "all_rows": [], "funnel": {}}
+                    "complexes": [], "undecided": [], "near": [], "all_rows": [], "fixed": [], "fixed_selected_on": None,
+                    "diff": {"prev": None, "prev_at": None, "new": [], "removed": [], "changed": []}, "funnel": {}}
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
     try:
         return _payload(cfg, con)
@@ -554,7 +649,8 @@ def _payload(cfg, con):
     base = {"profile": cfg["profile"], "title": cfg["title"], "condition_text": condition_text(cfg), "round": rnd,
             "basis_rule": basis_rule_text(cfg), "funnel": {gu: district_counts(con, cfg, lawd) for lawd, gu in cfg["districts"].items()}}
     if not rnd:
-        return dict(base, complexes=[], undecided=[], near=[], all_rows=[])
+        return dict(base, complexes=[], undecided=[], near=[], all_rows=[], fixed=[], fixed_selected_on=None,
+                    diff={"prev": None, "prev_at": None, "new": [], "removed": [], "changed": []})
     rid = rnd["id"]
     res = {no: (st, req) for no, st, req in con.execute("SELECT naver_no, status, requests FROM scan_results WHERE round_id=?", (rid,))}
     base["round"].update({"complexes_tried": len(res), "complexes_done": sum(1 for s, _ in res.values() if s == "ok")})
@@ -588,6 +684,7 @@ def _payload(cfg, con):
                                   direction_ko=DIR_KO.get(u.get("direction") or "", u.get("direction")),
                                   near_kind=nk[0] if nk else None, near_reason=nk[1] if nk else None, near_gap=nk[2] if nk else None))
             ok = [u for u in units if u["verdict"] == "ok"]
+            mins = [u for u in units if u["price"] is not None]
             row = {"kb_no": kb_no, "naver_no": no, "gu": cfg["districts"].get(lawd, ""), "dong_name": dong, "name": nm, "households": hh,
                    "build_year": by, "approval_date": appr, "area_label": a["label"], "kb_mid": (kbp.get(a["label"]) or {}).get("mid"),
                    "match_status": mst, "molit_names": json.loads(mnames or "[]"), "match_note": mnote,
@@ -595,7 +692,9 @@ def _payload(cfg, con):
                    "basis_kind": "fallback" if bavg and b.get("status") == "fallback" else ("peak" if bavg else None),
                    "basis_trades": (b.get("avg_trades") or []) if bavg else [], "basis_diag": b.get("diag"),
                    "peak_year": b.get("peak_year"), "recent": b.get("recent"), "scanned": scanned,
-                   "naver_url": S.COMPLEX_LINK.format(no)}
+                   "naver_url": S.COMPLEX_LINK.format(no), "units_total": len(units),
+                   "min_all_price": min(u["price"] for u in mins) if mins else None,
+                   "min_all_pct": _pct(min(u["price"] for u in mins), bavg) if mins else None}
             all_rows.append(row)
             if ok:
                 ten = [u["price"] for u in ok if u["tenant"]]
@@ -614,7 +713,44 @@ def _payload(cfg, con):
     complexes.sort(key=lambda r: (r["min_pct"], r["min_price"]))
     near.sort(key=lambda r: (r["kind"], r["best_pct"], r["best_price"]))
     undecided.sort(key=lambda r: (r["gu"], r["name"] or ""))
-    return dict(base, complexes=complexes, undecided=undecided, near=near, all_rows=all_rows)
+    fixed = fixed_rows(con) if con.execute("SELECT name FROM sqlite_master WHERE name='profile_fixed'").fetchone() else []
+    by_kb = {r["kb_no"]: r for r in all_rows}
+    meta = {r[0]: r[1:] for r in con.execute("SELECT kb_no, lawd_cd, name, households, build_year, kb_prices FROM scan_complexes")}
+    fx = []
+    for f in fixed:
+        r = by_kb.get(f["kb_no"])
+        lawd, nm, hh, by, kbp = meta.get(f["kb_no"], (f["lawd_cd"], f["name"], f["households"], None, None))
+        fx.append({"kb_no": f["kb_no"], "lawd_cd": lawd, "gu": cfg["districts"].get(lawd, ""), "name": nm, "households": hh, "build_year": by,
+                   "kb_mid": {a["label"]: (json.loads(kbp or "{}").get(a["label"]) or {}).get("mid") for a in cfg["areas"]},
+                   "scanned": bool(r and r["scanned"]), "min_price": r["min_all_price"] if r else None, "min_pct": r["min_all_pct"] if r else None,
+                   "units_total": r["units_total"] if r else 0, "basis": r["basis"] if r else None, "basis_kind": r["basis_kind"] if r else None,
+                   "basis_status": r["basis_status"] if r else "조회 안 함"})
+    order = {lawd: i for i, lawd in enumerate(cfg["districts"])}
+    fx.sort(key=lambda x: (order.get(x["lawd_cd"], 99), x["name"] or ""))
+    return dict(base, complexes=complexes, undecided=undecided, near=near, all_rows=all_rows, fixed=fx,
+                fixed_selected_on=fixed[0]["selected_on"] if fixed else None, diff=unit_diff(con, cfg, rid))
+
+
+def unit_diff(con, cfg, rid):
+    """지난 완료 회차 대비 매물 변화(대상 평형 매물 전부). 두 회차 모두 정상 조회한 단지만 비교한다(조회 실패를 '빠짐'으로 보지 않음).
+    {"prev": 회차, "prev_at", "new", "removed", "changed"(이전 → 현재 호가)}"""
+    prev = S.prev_done_round(con, rid) if rid else None
+    if not prev:
+        return {"prev": None, "prev_at": None, "new": [], "removed": [], "changed": []}
+    ok = lambda r: {x[0] for x in con.execute("SELECT naver_no FROM scan_results WHERE round_id=? AND status='ok'", (r,))}
+    both = ok(rid) & ok(prev)
+    names = {no: (cfg["districts"].get(lawd, ""), nm) for no, lawd, nm in con.execute("SELECT naver_no, lawd_cd, name FROM scan_complexes WHERE naver_no IS NOT NULL")}
+    cols = ("naver_no", "unit_id", "area_label", "type_name", "excl_area", "dong", "floor_text", "price", "rep_article_no")
+    get = lambda r: {(x[0], x[1]): dict(zip(cols, x)) for x in con.execute(f"SELECT {', '.join(cols)} FROM scan_units WHERE round_id=?", (r,)) if x[0] in both}
+    cur, old = get(rid), get(prev)
+    mk = lambda u, **k: dict(u, gu=names.get(u["naver_no"], ("", ""))[0], name=names.get(u["naver_no"], ("", ""))[1],
+                             url=S.ARTICLE_LINK.format(u["rep_article_no"]) if u.get("rep_article_no") else None, **k)
+    order = lambda u: (u["price"], u["gu"], u["name"] or "")
+    new = sorted((mk(u) for k, u in cur.items() if k not in old), key=order)
+    removed = sorted((mk(u) for k, u in old.items() if k not in cur), key=order)
+    changed = sorted((mk(u, prev_price=old[k]["price"]) for k, u in cur.items() if k in old and old[k]["price"] != u["price"]), key=order)
+    at = con.execute("SELECT finished_at FROM scan_rounds WHERE id=?", (prev,)).fetchone()[0]
+    return {"prev": prev, "prev_at": at, "new": new, "removed": removed, "changed": changed}
 
 
 def basis_rule_text(cfg=None):
@@ -710,6 +846,28 @@ def _sheet_values(cfg, p):
                      w.get("30"), w.get("60"), r["match_note"] or "", r["naver_url"]])
     if not p["undecided"]:
         info.append(["없음"])
+    if p.get("fixed"):
+        lab = cfg["areas"][0]["label"]
+        info += [[], [f"고정 단지 목록 {len(p['fixed'])}곳", f"목록을 고른 날짜 {p.get('fixed_selected_on') or ''}",
+                      "세대수·사용승인일 조건으로 한 번 고른 목록. 매주 이 단지 전부의 매물을 받는다(KB 일반가는 참고만)"],
+                 ["구", "단지명", "세대수", "준공연도", f"KB {lab}㎡ 일반가(억)", f"{lab}㎡ 최저 호가(억)", "기준가(억)", "최저 호가 기준가 대비(%)",
+                  f"{lab}㎡ 매물 수", "비고"]]
+        for f in p["fixed"]:
+            info.append([f["gu"], f["name"], f["households"], f["build_year"], e(f["kb_mid"].get(lab)), e(f["min_price"]),
+                         _basis_cell(f) if f["basis"] is not None else "기준 없음", pc(f["min_pct"]), f["units_total"],
+                         "" if f["scanned"] else "이번 회차 조회 안 됨"])
+    dd = p.get("diff") or {}
+    info += [[], ["지난주 대비", f"비교 회차: {dd.get('prev_at') or '없음(첫 회차)'}",
+                  "두 회차 모두 정상 조회한 단지의 대상 평형 매물만 비교"]]
+    dh = ["구분", "구", "단지명", "타입", "동", "층", "이전 호가(억)", "현재 호가(억)", "매물 링크"]
+    info.append(dh)
+    for k, label in (("new", "새로 들어옴"), ("removed", "빠짐"), ("changed", "호가 바뀜")):
+        for u in dd.get(k) or []:
+            prev = u.get("prev_price") if k == "changed" else (u["price"] if k == "removed" else None)
+            now = None if k == "removed" else u["price"]
+            info.append([label, u["gu"], u["name"], _type(u), u["dong"], u.get("floor_text") or "", e(prev), e(now), u.get("url")])
+    if not any(dd.get(k) for k in ("new", "removed", "changed")):
+        info.append(["변화 없음" if dd.get("prev") else "비교할 지난 회차 없음"])
     return {"후보 단지": cx, "충족 매물": us, "아깝게 미달": ns, "조건·기준": info}
 
 
@@ -792,10 +950,36 @@ def write_sheet(cfg, p):
     return sid, created
 
 
+def write_failure_line(cfg, when, reason):
+    """실패·멈춘 주: 시트는 지우지 않고 '조건·기준' 탭 맨 위에 실패 일시·사유 한 줄만 넣는다."""
+    sid, _ = ensure_sheet(cfg)
+    ws = _gc().open_by_key(sid).worksheet("조건·기준")
+    ws.insert_row(["스캔 실패", when, reason[:300], "아래는 지난 결과 그대로"], index=1, value_input_option="RAW")
+
+
+def failure_text(cfg, when, reason, sheet_note):
+    return "\n".join([f"[부동산] {cfg['title']} 스캔 실패", f"일시 {when}", f"사유 {reason}", sheet_note])
+
+
+def diff_text(p):
+    dd = p.get("diff") or {}
+    if not dd.get("prev"):
+        return "지난주 대비: 비교할 지난 회차 없음"
+    line = f"지난주 대비 매물: 새로 {len(dd['new'])} · 빠짐 {len(dd['removed'])} · 호가 바뀜 {len(dd['changed'])}"
+    hi = max(S.to_manwon(a["price_max_eok"]) + S.to_manwon(p.get("near_over_eok", 0.5)) for a in p.get("areas") or [{"price_max_eok": 0}])
+    picks = [u for u in dd["new"] if u["price"] <= hi][:3]
+    picks += [u for u in dd["changed"] if u["price"] < u["prev_price"] and u["price"] <= hi][:3]
+    for u in picks:
+        was = f"{u['prev_price'] / 10000:.2f}억 → " if u.get("prev_price") else "새 매물 "
+        line += f"\n· {u['gu'].replace('구', '')} {u['name']} {u.get('type_name') or ''} {u.get('floor_text') or ''} {was}{u['price'] / 10000:.2f}억"
+    return line
+
+
 def summary_text(cfg, p, sheet_note=""):
     rnd = p["round"] or {}
     st = {"done": "완료", "paused": "멈춤(다음 실행에서 이어받음)", "blocked": "차단 응답으로 멈춤", "running": "진행 중"}.get(rnd.get("status"), rnd.get("status"))
-    lines = [f"[부동산] {cfg['title']} 스캔 {st} — 충족 {len(p['complexes'])}곳", p["condition_text"]]
+    near_n = len({(r["naver_no"], r["area_label"]) for r in p["near"]})
+    lines = [f"[부동산] {cfg['title']} 스캔 {st} — 충족 {len(p['complexes'])}곳 · 아깝게 미달 {near_n}곳", p["condition_text"]]
     for r in p["complexes"][:10]:
         lines.append(f"· {r['gu'].replace('구', '')} {r['name']} 최저 {r['min_price'] / 10000:.2f}억 (기준가 대비 {r['min_pct']:.1f}%, {r['count']}건)")
     for k in ("가", "나"):
@@ -805,6 +989,8 @@ def summary_text(cfg, p, sheet_note=""):
                 f"{r['name']} {r['best_price'] / 10000:.2f}억({r['best_pct']:.1f}%, {r['gap']})" for r in rows[:6]))
     if p["undecided"]:
         lines.append(f"하락률 판정 불가 {len(p['undecided'])}곳: " + ", ".join(r["name"] for r in p["undecided"][:8]))
+    if "diff" in p:
+        lines.append(diff_text(dict(p, areas=cfg["areas"], near_over_eok=cfg["near_over_eok"])))
     if rnd.get("message"):
         lines.append(f"메모: {rnd['message']}")
     lines.append(f"요청 KB {rnd.get('kb_requests') if rnd.get('kb_requests') is not None else '-'}회 · 네이버 {rnd.get('naver_requests') or 0}회")
@@ -814,7 +1000,9 @@ def summary_text(cfg, p, sheet_note=""):
     return "\n".join(lines)
 
 
-def run_report(name, no_sheet=False, no_telegram=False):
+def run_report(name, no_sheet=False, no_telegram=False, fail_reason=None):
+    """기준가를 다시 계산하고 시트·텔레그램. 회차가 완료가 아니거나 fail_reason(예약 스크립트가 단계 실패를 넘김)이 있으면
+    시트는 지난 결과를 두고 '조건·기준' 맨 위에 실패 줄만 넣고, 텔레그램은 실패 알림 1건."""
     cfg = load_profile(name)
     con = connect(name)
     try:
@@ -822,10 +1010,28 @@ def run_report(name, no_sheet=False, no_telegram=False):
         p = _payload(cfg, con)
     finally:
         con.close()
+    rnd = p["round"] or {}
+    if not fail_reason and rnd.get("status") != "done":
+        fail_reason = f"회차 상태 {rnd.get('status') or '없음'}" + (f": {rnd['message']}" if rnd.get("message") else "")
+    if fail_reason:
+        when = datetime.now().strftime("%Y-%m-%d %H:%M")
+        sheet_note = "시트: 지난 결과 유지"
+        if not no_sheet:
+            try:
+                write_failure_line(cfg, when, fail_reason)
+                sheet_note += ", '조건·기준' 맨 위에 실패 줄 추가"
+            except Exception as e:
+                sheet_note += f"(실패 줄 쓰기 실패: {type(e).__name__})"
+        print(f"실패 처리: {fail_reason} · {sheet_note}", flush=True)
+        if not no_telegram:
+            import realestate_trades as T
+            T.tg_send(failure_text(cfg, when, fail_reason, sheet_note))
+        return 1
     sheet_note = ""
     if not no_sheet:
         try:
             sid, created = write_sheet(cfg, p)
+            sheet_note = "시트 갱신 완료(4개 탭)"
             print(f"시트 갱신 {'(새로 만듦) ' if created else ''}탭 {', '.join(SHEET_TABS)}", flush=True)
         except Exception as e:
             sheet_note = f"시트 갱신 실패: {type(e).__name__}: {str(e)[:160]}"
@@ -858,14 +1064,16 @@ def main():
     p.add_argument("--only", default=None)
     p.add_argument("--no-sheet", action="store_true")
     p.add_argument("--no-telegram", action="store_true")
+    p.add_argument("--reselect", action="store_true", help="kb 단계: 고정 단지 목록을 구 전체 훑기로 다시 고름(직접 실행할 때만)")
+    p.add_argument("--fail-reason", default=None)
     a = p.parse_args()
     try:
         if a.stage == "kb":
-            return run_kb(a.profile, refresh=a.refresh, dry=a.dry_run)
+            return run_kb(a.profile, refresh=a.refresh, dry=a.dry_run, reselect=a.reselect)
         if a.stage == "naver":
             return run_naver(a.profile, new=a.new, dry=a.dry_run, only=a.only)
         if a.stage == "report":
-            return run_report(a.profile, no_sheet=a.no_sheet, no_telegram=a.no_telegram)
+            return run_report(a.profile, no_sheet=a.no_sheet, no_telegram=a.no_telegram, fail_reason=a.fail_reason)
         return status(a.profile)
     except ProfileError as e:
         print(f"멈춤: {e}", flush=True)

@@ -1017,6 +1017,7 @@ def get_realestate_scan(profile: str = "brother") -> dict:
     complexes: 충족 단지(기준가 대비 % 오름차순)와 충족 매물, undecided: 기준가를 정할 수 없어 하락률 판정 불가인 단지,
     near: 아깝게 미달(kind '가' 호가 범위 안·하락률 부족, '나' 하락률 충족·호가 범위 초과, 줄마다 reason·gap).
     basis_kind 'fallback' 은 고점 평균가 거래가 모자라 1~9월 거래 금액 상위 3건 평균을 쓴 보조 기준(basis_fallback_trades 에 그 거래).
+    fixed_list: 매주 전부 조회하는 고정 단지 목록(고른 날짜, 단지별 현재 최저 호가·기준가·KB 일반가 참고), vs_last_round: 지난 완료 회차 대비 매물 수 변화.
     매물의 type 은 네이버 타입(전용면적 소수점까지). 금액은 억 단위 문자열, pct 는 기준가 대비 %(반올림 전 값으로 판정)."""
     require_allowed_email()
     d, err = _api("/api/realestate/scan/profile", {"name": profile}, timeout=30)
@@ -1048,7 +1049,14 @@ def get_realestate_scan(profile: str = "brother") -> dict:
             "near": [dict(base(r), kind=r.get("kind"), kind_text=r.get("kind_text"), reason=r.get("reason"), gap=r.get("gap"),
                           count=r.get("count"), best_price=_re_eok(r.get("best_price")), best_pct_vs_basis=pc(r.get("best_pct")),
                           listings=[unit(u) for u in r.get("units") or []])
-                     for r in d.get("near") or []]}
+                     for r in d.get("near") or []],
+            "fixed_list": {"selected_on": d.get("fixed_selected_on"),
+                           "complexes": [{"gu": f.get("gu"), "name": f.get("name"), "households": f.get("households"), "build_year": f.get("build_year"),
+                                          "kb_general": {k: _re_eok(v) for k, v in (f.get("kb_mid") or {}).items()}, "min_price": _re_eok(f.get("min_price")),
+                                          "basis": _re_eok(f.get("basis")), "basis_kind": f.get("basis_kind"), "min_pct_vs_basis": pc(f.get("min_pct"))}
+                                         for f in d.get("fixed") or []]},
+            "vs_last_round": {"prev_at": (d.get("diff") or {}).get("prev_at"),
+                              **{k: len((d.get("diff") or {}).get(k) or []) for k in ("new", "removed", "changed")}}}
 
 
 @mcp.tool

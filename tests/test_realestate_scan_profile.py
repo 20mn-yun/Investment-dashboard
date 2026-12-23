@@ -244,6 +244,65 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual([r["name"] for r in d["complexes"]], ["가상B", "가상A"])
         self.assertLess(d["complexes"][0]["min_pct"], d["complexes"][1]["min_pct"])
 
+    def test_fixed_list_and_kb_filter_off(self):
+        c = dict(self.cfg, kb_filter=False)
+        self.assertEqual(P.stage_for(c, 1500, "2018-01-01", {"59": {"mid": 300000}})[:2], ("keep", "ok"))
+        self.assertEqual(P.stage_for(self.cfg, 1500, "2018-01-01", {"59": {"mid": 300000}})[:2], ("drop", "kb"))
+        self.con.execute("INSERT INTO scan_complexes (kb_no, lawd_cd, name, households, stage) VALUES ('k3','11111','가상C',900,'drop')")
+        self.con.execute("INSERT INTO scan_complexes (kb_no, lawd_cd, name, households, stage) VALUES ('k4','11111','가상D',2000,'drop')")
+        self.con.execute("INSERT INTO profile_complexes (kb_no, approval_date, filter_step) VALUES ('k3','2020-01-01','households')")
+        self.con.execute("INSERT INTO profile_complexes (kb_no, approval_date, filter_step) VALUES ('k4','2010-01-01','approval')")
+        self.con.execute("UPDATE profile_complexes SET approval_date='2019-01-01' WHERE kb_no IN ('k1','k2')")
+        self.con.commit()
+        self.assertEqual(P.save_fixed(self.con, self.cfg, "2026-12-23"), 2)
+        self.assertEqual([(r["name"], r["selected_on"]) for r in P.fixed_rows(self.con)], [("가상A", "2026-12-23"), ("가상B", "2026-12-23")])
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
+                mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"):
+            d = P._payload(self.cfg, self.con)
+        self.assertEqual([(f["name"], f["min_price"]) for f in d["fixed"]], [("가상A", 165000), ("가상B", 176000)])
+        self.assertEqual(d["fixed_selected_on"], "2026-12-23")
+        self.assertIn("고정 단지 목록 2곳", str(P._sheet_values(self.cfg, d)["조건·기준"]))
+
+    def test_fixed_list_empty_does_not_reselect(self):
+        c = dict(self.cfg, fixed_list=True)
+        with mock.patch.object(P, "load_profile", lambda n: c), mock.patch.object(P, "_run_kb", side_effect=AssertionError("전체 훑기")), \
+                mock.patch.dict(sys.modules, {"realestate_kb": mock.MagicMock()}):
+            with self.assertRaises(P.ProfileError):
+                P.run_kb("t")
+
+    def test_unit_diff_week_over_week(self):
+        with self.con:
+            self.con.execute("UPDATE scan_rounds SET status='done', finished_at='2026-12-19T10:20:00' WHERE id=?", (self.rid,))
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))):
+            r2, _ = S._open_round(self.con, self.cfg, True, condition="x")
+        mk = lambda price, uid: dict(unit_id=uid, price=price, price_max=price, excl_area=59.9, type_name="59A", tenant=False, check=False, low=False,
+                                     dong="101", floor_text="5/20", floor=5, direction="SS", rep_article_no=uid, article_nos=[uid],
+                                     exposure_date=None, area_label="59", entrance=None, struct_check=False)
+        S.save_result(self.con, r2, {"naver_no": "901", "kb_no": "k1"}, "ok", 3, 1.0, 3, [mk(170000, "a1"), mk(175000, "a2"), mk(179000, "a9")], "")
+        S.save_result(self.con, r2, {"naver_no": "902", "kb_no": "k2"}, "failed", 1, 1.0, 0, [], "x")
+        d = P.unit_diff(self.con, self.cfg, r2)
+        self.assertEqual(d["prev"], self.rid)
+        self.assertEqual([u["unit_id"] for u in d["new"]], ["a9"])
+        self.assertEqual(sorted(u["unit_id"] for u in d["removed"]), ["a3", "a4"])
+        self.assertEqual([(u["unit_id"], u["prev_price"], u["price"]) for u in d["changed"]], [("a1", 172000, 170000)])
+
+    def test_failed_week_keeps_sheet(self):
+        with self.con:
+            self.con.execute("UPDATE scan_rounds SET status='blocked', message='403' WHERE id=?", (self.rid,))
+        sent, lines = [], []
+        import types
+        fake_t = types.SimpleNamespace(tg_send=sent.append, load_config=lambda: {}, DB_PATH=":memory:")
+        with mock.patch.object(P, "load_profile", lambda n: self.cfg), mock.patch.object(P, "connect", lambda n: self.con), \
+                mock.patch.object(P, "refresh_basis", lambda *a: 0), mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"), \
+                mock.patch.object(P, "write_sheet", side_effect=AssertionError("시트 덮어씀")), \
+                mock.patch.object(P, "write_failure_line", lambda cfg, when, reason: lines.append(reason)), \
+                mock.patch.dict(sys.modules, {"realestate_trades": fake_t}):
+            rc = P.run_report("t")
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("스캔 실패", sent[0])
+        self.assertEqual(lines, ["회차 상태 blocked: 403"])
+
     def test_default_db_untouched(self):
         self.assertNotEqual(P.db_path("t"), S.DB_PATH)
         self.assertTrue(P.db_path("t").startswith(self.tmp.name))

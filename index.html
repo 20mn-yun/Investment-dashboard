@@ -3806,7 +3806,19 @@
             return `<div class="rt-msg">${mvEsc(k)}) ${mvEsc(rows[0].kind_text)} — ${rows.length}곳</div><div class="rt-wrap"><table class="rt-table rs-table rp-table">${nhead}<tbody>${b}</tbody></table></div>`;
         };
         const near = nr.length ? `<div class="rs-sub-title">아깝게 미달 ${nr.length}곳 <span class="rt-dim">충족 조건에 조금 못 미친 매물이 있는 단지</span></div>` + nsec('가') + nsec('나') : '';
-        el.innerHTML = cond + table + near + und + `<div class="rt-msg">${mvEsc(d.basis_rule || '')}. 기준가 대비는 반올림 전 값으로 판정</div>`;
+        const dd = d.diff || {};
+        const diff = dd.prev ? `<div class="rt-msg">지난 회차(${rtTime(dd.prev_at)}) 대비 매물: 새로 ${(dd.new || []).length} · 빠짐 ${(dd.removed || []).length} · 호가 바뀜 ${(dd.changed || []).length}</div>` : '';
+        const fx = d.fixed || [];
+        const fopen = !!rpOpen.fixed;
+        const fixed = fx.length ? `<div class="rs-sub-title" style="cursor:pointer" onclick="rpToggle('fixed')">고정 단지 ${fx.length}곳 ${fopen ? '▾' : '▸'} <span class="rt-dim">목록을 고른 날짜 ${mvEsc(d.fixed_selected_on || '')} · 매주 전부 조회, KB 일반가는 참고</span></div>` +
+            (fopen ? '<div class="rt-wrap"><table class="rt-table rs-table rp-table"><thead><tr><th>구</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">매물 수</th></tr></thead><tbody>' +
+                fx.map(f => { const k = Object.values(f.kb_mid || {})[0];
+                    return `<tr><td class="l">${mvEsc(f.gu || '')}</td><td class="l">${mvEsc(f.name || '')}</td><td>${f.households != null ? Number(f.households).toLocaleString() : '-'}</td><td class="c">${f.build_year || '-'}</td>` +
+                        `<td>${k != null ? `<span class="rt-amt">${rtEok(k)}</span>` : '<span class="rt-none">-</span>'}</td>` +
+                        `<td>${f.min_price != null ? `<span class="rt-amt">${rtEok(f.min_price)}</span>` : `<span class="rt-none">${f.scanned ? '매물 없음' : '조회 안 됨'}</span>`}</td>` +
+                        `<td>${f.basis != null ? `${f.basis_kind === 'fallback' ? '<span class="rt-tag warn">보조</span>' : ''}<span class="rt-amt">${rtEok(f.basis)}</span>` : '<span class="rt-none">기준 없음</span>'}</td>` +
+                        `<td>${f.min_pct != null ? rtPct(f.min_pct) : '<span class="rt-none">-</span>'}</td><td><span class="rt-amt">${f.units_total || 0}</span></td></tr>`; }).join('') + '</tbody></table></div>' : '') : '';
+        el.innerHTML = cond + diff + table + near + und + fixed + `<div class="rt-msg">${mvEsc(d.basis_rule || '')}. 기준가 대비는 반올림 전 값으로 판정</div>`;
     }
     function rsChange(a) {
         if (a.change == null || a.change === 0) return '';
