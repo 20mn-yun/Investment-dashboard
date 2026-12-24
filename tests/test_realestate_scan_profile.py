@@ -96,6 +96,30 @@ class JudgeTest(unittest.TestCase):
         del trades[1:4]
         self.assertEqual(P.compute_basis(None, fake, tcfg, "11111", ["가상"], area, 3)["status"], "none")
 
+    def test_year_max_basis(self):
+        import types
+        try:
+            import realestate_trades as T
+        except ImportError:
+            self.skipTest("대시보드 파이썬에서만")
+        trades = [{"date": d, "amount": v, "floor": f, "dong": None, "apt_nm": "가상", "area": 59.9, "registered": r} for d, v, f, r in
+                  (("2025-11-02", 230000, 9, True), ("2026-02-06", 191500, 8, True), ("2026-05-01", 180000, 3, True),
+                   ("2026-09-29", 194000, 10, True), ("2026-10-15", 199000, 4, False), ("2026-12-22", 240000, 12, None))]
+        fake = types.SimpleNamespace(_area_trades=lambda *a: list(trades), _rgst_from=lambda *a: None, _baseline=T._baseline, _in_period=T._in_period)
+        tcfg = {"baselines": {"period": {"label": "p", "from": "2026-01", "to": "2026-09"}}, "peak_window_days": 30,
+                "peak_window_fallback_days": 60, "peak_window_min_trades": 3}
+        area = {"label": "59", "excl_min": 59.0, "excl_max": 60.0}
+        old = P.compute_basis(None, fake, tcfg, "11111", ["가상"], area, 3)
+        self.assertEqual(old, P._peak_basis(None, fake, tcfg, "11111", ["가상"], area, 3))
+        self.assertEqual(old["status"], "fallback")
+        y = P.compute_basis(None, fake, tcfg, "11111", ["가상"], area, 3, "year_max", "2026-01-01", "2026-12-20")
+        self.assertEqual((y["status"], y["kind"], y["avg"], y["count"]), ("ok", "year_max", 199000, 4))
+        self.assertEqual((y["max_trade"]["date"], y["max_trade"]["floor"], y["max_trade"]["registered"]), ("2026-10-15", 4, False))
+        self.assertEqual((y["ref"]["kind"], y["ref"]["avg"]), ("fallback", old["avg"]))
+        del trades[1:5]
+        n = P.compute_basis(None, fake, tcfg, "11111", ["가상"], area, 3, "year_max", "2026-01-01", "2026-12-20")
+        self.assertEqual((n["status"], n["avg"], n["note"]), ("none", None, "2026년 거래 없음"))
+
     def test_judge_rules_unrounded(self):
         c, a = prof(), prof()["areas"][0]
         basis = 190000
@@ -275,16 +299,85 @@ class PayloadTest(unittest.TestCase):
             self.con.execute("UPDATE scan_rounds SET status='done', finished_at='2026-12-19T10:20:00' WHERE id=?", (self.rid,))
         with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))):
             r2, _ = S._open_round(self.con, self.cfg, True, condition="x")
-        mk = lambda price, uid: dict(unit_id=uid, price=price, price_max=price, excl_area=59.9, type_name="59A", tenant=False, check=False, low=False,
-                                     dong="101", floor_text="5/20", floor=5, direction="SS", rep_article_no=uid, article_nos=[uid],
-                                     exposure_date=None, area_label="59", entrance=None, struct_check=False)
-        S.save_result(self.con, r2, {"naver_no": "901", "kb_no": "k1"}, "ok", 3, 1.0, 3, [mk(170000, "a1"), mk(175000, "a2"), mk(179000, "a9")], "")
+        mk = lambda price, uid, fl: dict(unit_id=uid, price=price, price_max=price, excl_area=59.9, type_name="59A", tenant=False, check=False, low=False,
+                                         dong="101", floor_text=fl, floor=5, direction="SS", rep_article_no=uid, article_nos=[uid],
+                                         exposure_date=None, area_label="59", entrance=None, struct_check=False)
+        S.save_result(self.con, r2, {"naver_no": "901", "kb_no": "k1"}, "ok", 3, 1.0, 3,
+                      [mk(172000, "x1", "5/20"), mk(175000, "x2", "4/20"), mk(179000, "a9", "9/20")], "")
         S.save_result(self.con, r2, {"naver_no": "902", "kb_no": "k2"}, "failed", 1, 1.0, 0, [], "x")
         d = P.unit_diff(self.con, self.cfg, r2)
         self.assertEqual(d["prev"], self.rid)
         self.assertEqual([u["unit_id"] for u in d["new"]], ["a9"])
         self.assertEqual(sorted(u["unit_id"] for u in d["removed"]), ["a3", "a4"])
-        self.assertEqual([(u["unit_id"], u["prev_price"], u["price"]) for u in d["changed"]], [("a1", 172000, 170000)])
+        self.assertEqual(d["changed"], [])
+        self.assertEqual((d["relisted"], [u["unit_id"] for u in d["relisted_units"]]), (1, ["x2"]))
+        self.assertIn("재등록 추정 1", P.diff_text({"diff": d}))
+        info = P._sheet_values(self.cfg, {"complexes": [], "near": [], "undecided": [], "all_rows": [], "round": {}, "condition_text": "",
+                                          "basis_rule": "", "diff": d})["조건·기준"]
+        lines = [r for r in info if r and r[0] in ("새로 들어옴", "빠짐", "호가 바뀜", "재등록 추정")]
+        self.assertEqual([r[0] for r in lines], ["새로 들어옴", "빠짐", "빠짐", "재등록 추정"])
+        self.assertEqual(lines[-1][1], "1건")
+
+    def test_match_units_by_content(self):
+        u = lambda uid, dong, fl, price, d="SS", t="59A": {"naver_no": "9", "unit_id": uid, "dong": dong, "type_name": t, "excl_area": 59.9,
+                                                           "direction": d, "floor_text": fl, "floor": None, "price": price}
+        old = [u("a1", "101", "5/20", 172000), u("b1", "116", "중/8", 198000), u("c1", "102", "7/20", 180000), u("d1", "103", "2/20", 190000),
+               u("e1", "104", "3/20", 175000), u("e2", "104", "3/20", 175000), u("g1", "105", "고/20", 181000)]
+        cur = [u("a2", "101", "5/20", 172000), u("b2", "116", "저/8", 198000), u("c2", "102", "7/20", 178000), u("f1", "106", "8/20", 177000),
+               u("e3", "104", "3/20", 175000), u("e4", "104", "3/20", 175000), u("e5", "104", "3/20", 175000), u("g2", "105", "고/20", 181000, d="WW")]
+        m = P.match_units(old, cur)
+        self.assertEqual(sorted((o["unit_id"], c["unit_id"]) for o, c in m["same"]), [("a1", "a2"), ("e1", "e3"), ("e2", "e4")])
+        self.assertEqual([(o["unit_id"], c["unit_id"]) for o, c in m["relisted"]], [("b1", "b2")])
+        self.assertEqual([(o["price"], c["price"]) for o, c in m["changed"]], [(180000, 178000)])
+        self.assertEqual(sorted(x["unit_id"] for x in m["new"]), ["e5", "f1", "g2"])
+        self.assertEqual(sorted(x["unit_id"] for x in m["removed"]), ["d1", "g1"])
+
+    def test_year_max_payload_and_sheet(self):
+        c = dict(self.cfg, basis_mode="year_max", basis_from="2026-01-01", basis_fallback_top_n=3)
+        b = {"59": {"status": "ok", "kind": "year_max", "avg": 195000, "count": 7,
+                    "max_trade": {"date": "2026-10-15", "amount": 195000, "floor": 4, "registered": False},
+                    "ref": {"status": "fallback", "avg": 190000, "kind": "fallback", "count": 3,
+                            "avg_trades": [{"date": "2026-09-01", "amount": 191000, "floor": 9}]}}}
+        self.con.execute("UPDATE profile_complexes SET basis=? WHERE kb_no='k1'", (json.dumps(b),))
+        self.con.commit()
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
+                mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"), mock.patch.object(P, "ref_label", lambda *a: "1~9월 고점 평균가"):
+            d = P._payload(c, self.con)
+        r = d["complexes"][0]
+        self.assertEqual((d["basis_mode"], r["basis_kind"], r["basis"], r["basis_trade"]["registered"], r["ref_basis"], r["ref_kind"]),
+                         ("year_max", "year_max", 195000, False, 190000, "fallback"))
+        self.assertAlmostEqual(r["ref_min_pct"], (172000 / 190000 - 1) * 100)
+        self.assertEqual([u["rep_article_no"] for u in r["units"]], ["a1", "a2"])
+        tabs = P._sheet_values(c, d)
+        h = tabs["후보 단지"][0]
+        row = dict(zip(h, tabs["후보 단지"][1]))
+        self.assertEqual((row["기준가(억)"], row["기준가 거래(계약일 층)"], row["등기"], row["참고: 1~9월 고점 평균가(억)"]),
+                         (19.5, "2026-10-15 4층 등기 전", "등기 전", "19.00 보조"))
+        self.assertNotIn("기준가 거래 건수", h)
+        self.assertEqual(len(tabs["충족 매물"][0]), len(tabs["충족 매물"][1]))
+        self.assertEqual(len(tabs["아깝게 미달"][0]), len(tabs["아깝게 미달"][1]))
+        self.assertTrue(any("참고: 1~9월 고점 평균가에 보조 기준" in str(x) for x in tabs["조건·기준"]))
+        self.assertIn("기준가(2026년 최고가) 대비 -10% 이상", P.condition_text(c))
+
+    def test_peak_mode_output_unchanged(self):
+        self.assertEqual((self.cfg["basis_mode"], self.cfg["basis_from"]), ("peak_avg", None))
+        self.assertEqual(P.condition_text(self.cfg), "가상 · 1,000세대 이상 · 준공 2016년 이후 · 59㎡ 17~18억 · 기준가 대비 -10% 이상")
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))), \
+                mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"):
+            d = P._payload(self.cfg, self.con)
+        tabs = P._sheet_values(self.cfg, d)
+        self.assertEqual(tabs["후보 단지"][0], ["구", "동", "단지명", "세대수", "준공연도", "KB 일반가(억)", "기준가(억)", "기준가 거래 건수",
+                                              "2026년 최고가(억)", "최고가 계약월", "충족 매물 수", "최저 호가(억)", "기준가 대비(%)",
+                                              "세 낀 매물 최저 호가(억)", "최근 실거래(억)", "최근 실거래 일자", "네이버 단지 링크",
+                                              "보조 기준에 쓴 거래(계약일 층 금액)"])
+        self.assertEqual(len(tabs["충족 매물"][0]), 13)
+        self.assertEqual(len(tabs["아깝게 미달"][0]), 16)
+        self.assertIsNone(d["ref_label"])
+        with self.assertRaises(P.ProfileError):
+            bad = json.loads(json.dumps(BASE))
+            bad["profiles"]["t"]["basis_mode"] = "year_max"
+            with mock.patch.object(S, "load_config", lambda: bad):
+                P.load_profile("t")
 
     def test_failed_week_keeps_sheet(self):
         with self.con:

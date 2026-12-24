@@ -1013,11 +1013,15 @@ def get_realestate_tracker(complex: str = "") -> dict:
 @mcp.tool
 def get_realestate_scan(profile: str = "brother") -> dict:
     """프로필 후보 스캔 결과(읽기 전용). 기본은 'brother'(형 후보: 설정한 구의 대단지, 전용 59㎡ 호가 범위 안이면서
-    호가가 국토부 실거래 기준가(2026년 1~9월 고점 평균가, 매물 추적과 같은 규칙)보다 설정한 비율 이상 낮은 매물).
+    호가가 국토부 실거래 기준가보다 설정한 비율 이상 낮은 매물). 기준가 정의는 응답의 basis_rule 이 정본: basis_mode 'year_max'
+    (형 프로필)는 2026-01-01~스캔 시점 59㎡대 실거래 최고가 1건(basis_trade 에 계약일·층·registered=False 면 등기 전),
+    'peak_avg' 는 1~9월 고점 평균가(매물 추적과 같은 규칙).
     complexes: 충족 단지(기준가 대비 % 오름차순)와 충족 매물, undecided: 기준가를 정할 수 없어 하락률 판정 불가인 단지,
     near: 아깝게 미달(kind '가' 호가 범위 안·하락률 부족, '나' 하락률 충족·호가 범위 초과, 줄마다 reason·gap).
     basis_kind 'fallback' 은 고점 평균가 거래가 모자라 1~9월 거래 금액 상위 3건 평균을 쓴 보조 기준(basis_fallback_trades 에 그 거래).
-    fixed_list: 매주 전부 조회하는 고정 단지 목록(고른 날짜, 단지별 현재 최저 호가·기준가·KB 일반가 참고), vs_last_round: 지난 완료 회차 대비 매물 수 변화.
+    year_max 에서는 ref_peak_avg(지금까지 쓰던 1~9월 고점 평균가, 보조 포함)와 ref_pct 가 참고로만 붙는다(판정에 안 씀).
+    fixed_list: 매주 전부 조회하는 고정 단지 목록(고른 날짜, 단지별 현재 최저 호가·기준가·KB 일반가 참고), vs_last_round: 지난 완료 회차 대비 매물 수 변화
+    (매물 번호가 아니라 단지·동·타입·향·호가·층 내용으로 맞춤, relisted 는 층 표기만 다른 같은 매물 = 재등록 추정 건수로 변화에 안 셈).
     매물의 type 은 네이버 타입(전용면적 소수점까지). 금액은 억 단위 문자열, pct 는 기준가 대비 %(반올림 전 값으로 판정)."""
     require_allowed_email()
     d, err = _api("/api/realestate/scan/profile", {"name": profile}, timeout=30)
@@ -1033,6 +1037,8 @@ def get_realestate_scan(profile: str = "brother") -> dict:
                       "build_year": r.get("build_year"), "area": f"전용 {r.get('area_label')}㎡", "kb_general": _re_eok(r.get("kb_mid")),
                       "basis": _re_eok(r.get("basis")), "basis_trades": r.get("basis_count"), "basis_kind": r.get("basis_kind"),
                       **({"basis_fallback_trades": [tr(t) for t in r.get("basis_trades") or []]} if r.get("basis_kind") == "fallback" else {}),
+                      **({"basis_trade": {**(tr(r.get("basis_trade")) or {}), "registered": (r.get("basis_trade") or {}).get("registered")},
+                          "ref_peak_avg": _re_eok(r.get("ref_basis")), "ref_kind": r.get("ref_kind")} if r.get("basis_kind") == "year_max" or r.get("ref_basis") is not None else {}),
                       "peak_2026": tr(r.get("peak_year")),
                       "recent_trade": tr(r.get("recent")), "molit_names": r.get("molit_names"), "naver_url": r.get("naver_url")}
     rnd = d.get("round") or {}
@@ -1040,7 +1046,9 @@ def get_realestate_scan(profile: str = "brother") -> dict:
             "basis_rule": d.get("basis_rule"),
             "scan": {k: rnd.get(k) for k in ("started_at", "finished_at", "status", "message", "kb_requests", "naver_requests",
                                              "complexes_done", "complexes_tried")} if rnd else None,
+            "basis_mode": d.get("basis_mode"),
             "complexes": [dict(base(r), matched_count=r.get("count"), min_price=_re_eok(r.get("min_price")), min_pct_vs_basis=pc(r.get("min_pct")),
+                               **({"ref_pct": pc(r.get("ref_min_pct"))} if r.get("ref_basis") is not None else {}),
                                tenant_min_price=_re_eok(r.get("tenant_min_price")), listings=[unit(u) for u in r.get("units") or []])
                           for r in d.get("complexes") or []],
             "undecided": [dict(base(r), reason=r.get("reason"), match_note=r.get("match_note"), in_range_count=r.get("count"),
@@ -1053,10 +1061,15 @@ def get_realestate_scan(profile: str = "brother") -> dict:
             "fixed_list": {"selected_on": d.get("fixed_selected_on"),
                            "complexes": [{"gu": f.get("gu"), "name": f.get("name"), "households": f.get("households"), "build_year": f.get("build_year"),
                                           "kb_general": {k: _re_eok(v) for k, v in (f.get("kb_mid") or {}).items()}, "min_price": _re_eok(f.get("min_price")),
-                                          "basis": _re_eok(f.get("basis")), "basis_kind": f.get("basis_kind"), "min_pct_vs_basis": pc(f.get("min_pct"))}
+                                          "basis": _re_eok(f.get("basis")), "basis_kind": f.get("basis_kind"), "min_pct_vs_basis": pc(f.get("min_pct")),
+                                          **({"basis_trade": {"date": (f.get("basis_trade") or {}).get("date"), "floor": (f.get("basis_trade") or {}).get("floor"),
+                                                              "registered": (f.get("basis_trade") or {}).get("registered")},
+                                              "ref_peak_avg": _re_eok(f.get("ref_basis")), "ref_kind": f.get("ref_kind"), "ref_pct": pc(f.get("ref_min_pct"))}
+                                             if f.get("basis_kind") == "year_max" or f.get("ref_basis") is not None else {})}
                                          for f in d.get("fixed") or []]},
             "vs_last_round": {"prev_at": (d.get("diff") or {}).get("prev_at"),
-                              **{k: len((d.get("diff") or {}).get(k) or []) for k in ("new", "removed", "changed")}}}
+                              **{k: len((d.get("diff") or {}).get(k) or []) for k in ("new", "removed", "changed")},
+                              "relisted": (d.get("diff") or {}).get("relisted") or 0}}
 
 
 @mcp.tool

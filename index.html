@@ -3731,12 +3731,28 @@
     }
     function rpBasis(r) {
         if (r.basis == null) return '<span class="rt-none">기준 없음</span>';
+        if (r.basis_kind === 'year_max') {
+            const t = r.basis_trade || {};
+            const pre = t.registered === false ? '<span class="rt-tag warn" title="등기 전 거래 — 뒤늦게 해제될 수 있음">등기 전</span>' : '';
+            return rtPx(`${pre}<span class="rt-amt">${rtEok(r.basis)}</span>`, `${mvEsc(rtDot(t.date || ''))}${t.floor != null ? ' ' + mvEsc(String(t.floor)) + '층' : ''}`);
+        }
         const fb = r.basis_kind === 'fallback';
         return rtPx(`${fb ? '<span class="rt-tag warn" title="고점 평균가 거래 부족 — 1~9월 거래 금액 상위 3건 평균">보조</span>' : ''}<span class="rt-amt">${rtEok(r.basis)}</span>`, fb ? `상위 ${r.basis_count}건` : `${r.basis_count}건`);
     }
+    function rpRef(r, pct) {
+        if (!r.has_ref && r.ref_basis == null) return '<span class="rt-none">-</span>';
+        if (r.ref_basis == null) return '<span class="rt-none">기준 없음</span>';
+        const fb = r.ref_kind === 'fallback' ? '<span class="rt-tag" title="거래 부족 — 상위 거래 평균(보조)">보조</span>' : '';
+        return rtPx(`${fb}<span class="rt-amt">${rtEok(r.ref_basis)}</span>`, pct != null ? `대비 ${(pct > 0 ? '+' : '') + pct.toFixed(1)}%` : '');
+    }
     function rpBasisTrades(r) {
-        if (r.basis_kind !== 'fallback' || !(r.basis_trades || []).length) return '';
         const e2 = v => (v / 10000).toFixed(2) + '억';
+        if (r.basis_kind === 'year_max') {
+            const t = r.basis_trade || {}, rt = r.ref_trades || [];
+            return `<div class="rt-msg">기준가 ${e2(r.basis)} = 2026년 최고가 거래 1건: ${mvEsc(rtDot(t.date || ''))} ${t.floor != null ? mvEsc(String(t.floor)) + '층' : '-'}${t.registered === false ? ' (등기 전)' : ''}` +
+                (r.ref_basis != null ? ` · 참고 ${mvEsc(rpData.ref_label || '고점 평균가')} ${e2(r.ref_basis)}${r.ref_kind === 'fallback' ? ' (보조: ' + rt.map(x => `${mvEsc(rtDot(x.date))} ${x.floor != null ? mvEsc(String(x.floor)) + '층' : '-'} ${e2(x.amount)}`).join(' · ') + ')' : ''}, 판정에 쓰지 않음` : '') + '</div>';
+        }
+        if (r.basis_kind !== 'fallback' || !(r.basis_trades || []).length) return '';
         return `<div class="rt-msg">보조 기준가 ${e2(r.basis)} = 1~9월 거래 금액 상위 ${r.basis_trades.length}건 평균: ` +
             r.basis_trades.map(t => `${mvEsc(rtDot(t.date))} ${t.floor != null ? mvEsc(String(t.floor)) + '층' : '-'} ${e2(t.amount)}`).join(' · ') + '</div>';
     }
@@ -3764,8 +3780,11 @@
         const st = RS_STATUS[r0.status] || r0.status;
         const cs = d.complexes || [], un = d.undecided || [], nr = d.near || [];
         const cond = `<div class="rt-msg rs-cond">스캔 ${rtTime(r0.finished_at || r0.started_at)} · ${mvEsc(d.condition_text || '')} · ${mvEsc(st)}${r0.status === 'done' ? '' : ` (조회한 단지 ${r0.complexes_done}개)`}${r0.message ? ' · ' + mvEsc(r0.message) : ''} · 충족 ${cs.length}곳</div>`;
-        const head = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th class="rt-r">기준가<br>(거래 건수)</th>' +
-            '<th class="rt-r">2026년<br>최고가</th><th class="rt-r">충족<br>매물 수</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">세 낀 매물<br>최저 호가</th><th class="rt-r">최근 실거래</th><th>네이버</th></tr></thead>';
+        const ym = d.basis_mode === 'year_max';
+        const bh = ym ? '<th class="rt-r">기준가<br>(계약일·층)</th>' : '<th class="rt-r">기준가<br>(거래 건수)</th>';
+        const ph = ym ? `<th class="rt-r">참고<br>${mvEsc((d.ref_label || '').replace(' 고점 평균가', ''))} 고점 평균가</th>` : '<th class="rt-r">2026년<br>최고가</th>';
+        const head = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th>' + bh +
+            ph + '<th class="rt-r">충족<br>매물 수</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">세 낀 매물<br>최저 호가</th><th class="rt-r">최근 실거래</th><th>네이버</th></tr></thead>';
         const row = (r, key, cells) => {
             const open = !!rpOpen[key];
             return `<tr class="rs-row rs-first${open ? ' open' : ''}" onclick="rpToggle('${mvEsc(key)}')" title="눌러서 매물 보기">` +
@@ -3777,7 +3796,7 @@
         };
         const body = cs.map(r => {
             const key = 'c' + r.naver_no + '|' + r.area_label;
-            const cells = `<td>${rpBasis(r)}</td><td>${rpTrade(r.peak_year, true)}</td><td><span class="rt-amt">${r.count}</span></td>` +
+            const cells = `<td>${rpBasis(r)}</td><td>${ym ? rpRef(r, r.ref_min_pct) : rpTrade(r.peak_year, true)}</td><td><span class="rt-amt">${r.count}</span></td>` +
                 `<td><span class="rt-amt">${rtEok(r.min_price)}</span></td><td>${rtPct(r.min_pct)}</td>` +
                 `<td>${r.tenant_min_price != null ? `<span class="rt-amt">${rtEok(r.tenant_min_price)}</span>` : '<span class="rt-none">-</span>'}</td>` +
                 `<td>${rpTrade(r.recent, false)}</td>`;
@@ -3792,7 +3811,7 @@
             return row(r, key, cells) + (rpOpen[key] ? `<tr class="rt-detail"><td colspan="12"><div class="rt-detail-in"><div class="rt-sub">${mvEsc(r.name || '')} 전용 ${mvEsc(r.area_label)}㎡ — 호가 범위 안 매물 ${r.units.length}건${r.match_note ? ' · ' + mvEsc(r.match_note) : ''}</div>${rpUnits(r, false)}</div></td></tr>` : '');
         }).join('');
         const und = un.length ? `<div class="rs-sub-title">하락률 판정 불가 ${un.length}곳 <span class="rt-dim">기준가를 정할 수 없어 호가 범위만 맞는 단지</span></div><div class="rt-wrap"><table class="rt-table rs-table rp-table">${uhead}<tbody>${ubody}</tbody></table></div>` : '';
-        const nhead = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th class="rt-r">기준가<br>(거래 건수)</th>' +
+        const nhead = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th>' + bh +
             '<th>미달 사유</th><th>모자란 정도</th><th class="rt-r">매물 수</th><th class="rt-r">가장 가까운<br>매물 호가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">최근 실거래</th><th>네이버</th></tr></thead>';
         const nsec = k => {
             const rows = nr.filter(r => r.kind === k);
@@ -3807,17 +3826,18 @@
         };
         const near = nr.length ? `<div class="rs-sub-title">아깝게 미달 ${nr.length}곳 <span class="rt-dim">충족 조건에 조금 못 미친 매물이 있는 단지</span></div>` + nsec('가') + nsec('나') : '';
         const dd = d.diff || {};
-        const diff = dd.prev ? `<div class="rt-msg">지난 회차(${rtTime(dd.prev_at)}) 대비 매물: 새로 ${(dd.new || []).length} · 빠짐 ${(dd.removed || []).length} · 호가 바뀜 ${(dd.changed || []).length}</div>` : '';
+        const diff = dd.prev ? `<div class="rt-msg">지난 회차(${rtTime(dd.prev_at)}) 대비 매물: 새로 ${(dd.new || []).length} · 빠짐 ${(dd.removed || []).length} · 호가 바뀜 ${(dd.changed || []).length}` +
+            `${dd.relisted ? ` <span class="rt-dim" title="층 표기만 다른 같은 매물 — 중개사가 내렸다 다시 올린 것으로 추정, 변화로 세지 않음">· 재등록 추정 ${dd.relisted}</span>` : ''}</div>` : '';
         const fx = d.fixed || [];
         const fopen = !!rpOpen.fixed;
         const fixed = fx.length ? `<div class="rs-sub-title" style="cursor:pointer" onclick="rpToggle('fixed')">고정 단지 ${fx.length}곳 ${fopen ? '▾' : '▸'} <span class="rt-dim">목록을 고른 날짜 ${mvEsc(d.fixed_selected_on || '')} · 매주 전부 조회, KB 일반가는 참고</span></div>` +
-            (fopen ? '<div class="rt-wrap"><table class="rt-table rs-table rp-table"><thead><tr><th>구</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">매물 수</th></tr></thead><tbody>' +
+            (fopen ? '<div class="rt-wrap"><table class="rt-table rs-table rp-table"><thead><tr><th>구</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">매물 수</th>' + (ym ? ph : '') + '</tr></thead><tbody>' +
                 fx.map(f => { const k = Object.values(f.kb_mid || {})[0];
                     return `<tr><td class="l">${mvEsc(f.gu || '')}</td><td class="l">${mvEsc(f.name || '')}</td><td>${f.households != null ? Number(f.households).toLocaleString() : '-'}</td><td class="c">${f.build_year || '-'}</td>` +
                         `<td>${k != null ? `<span class="rt-amt">${rtEok(k)}</span>` : '<span class="rt-none">-</span>'}</td>` +
                         `<td>${f.min_price != null ? `<span class="rt-amt">${rtEok(f.min_price)}</span>` : `<span class="rt-none">${f.scanned ? '매물 없음' : '조회 안 됨'}</span>`}</td>` +
-                        `<td>${f.basis != null ? `${f.basis_kind === 'fallback' ? '<span class="rt-tag warn">보조</span>' : ''}<span class="rt-amt">${rtEok(f.basis)}</span>` : '<span class="rt-none">기준 없음</span>'}</td>` +
-                        `<td>${f.min_pct != null ? rtPct(f.min_pct) : '<span class="rt-none">-</span>'}</td><td><span class="rt-amt">${f.units_total || 0}</span></td></tr>`; }).join('') + '</tbody></table></div>' : '') : '';
+                        `<td>${ym ? rpBasis(f) : (f.basis != null ? `${f.basis_kind === 'fallback' ? '<span class="rt-tag warn">보조</span>' : ''}<span class="rt-amt">${rtEok(f.basis)}</span>` : '<span class="rt-none">기준 없음</span>')}</td>` +
+                        `<td>${f.min_pct != null ? rtPct(f.min_pct) : '<span class="rt-none">-</span>'}</td><td><span class="rt-amt">${f.units_total || 0}</span></td>${ym ? `<td>${rpRef(f, f.ref_min_pct)}</td>` : ''}</tr>`; }).join('') + '</tbody></table></div>' : '') : '';
         el.innerHTML = cond + diff + table + near + und + fixed + `<div class="rt-msg">${mvEsc(d.basis_rule || '')}. 기준가 대비는 반올림 전 값으로 판정</div>`;
     }
     function rsChange(a) {
