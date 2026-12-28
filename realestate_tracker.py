@@ -734,9 +734,9 @@ def _group_scan(rows):
     out = {}
     for r in rows:
         c = out.setdefault(r["naver_no"], {k: r.get(k) for k in ("naver_no", "kb_no", "gu", "dong_name", "name", "households", "build_year",
-                                                                    "naver_url", "tracked", "tracked_key", "is_new")})
+                                                                    "naver_url", "tracked", "tracked_key", "is_new", "sources", "loc_check")})
         c.setdefault("areas", []).append({k: r.get(k) for k in ("area_label", "count", "min_price", "tenant_min_price", "kb_mid",
-                                                                 "struct_check", "units", "change", "prev_min_price")})
+                                                                 "struct_check", "units", "change", "prev_min_price", "source")})
     for c in out.values():
         c["areas"].sort(key=lambda a: float(a["area_label"]))
         c["min_price"] = min(a["min_price"] for a in c["areas"])
@@ -760,6 +760,55 @@ def _scan_round(con):
     return shown, pending
 
 
+DEFAULT_TAG = "기본"
+_ROW_KEYS = ("naver_no", "area_label", "count", "min_price", "tenant_min_price", "struct_check", "kb_no", "lawd_cd", "gu", "dong_name", "name",
+             "households", "build_year", "kb_mid", "kb_entrance", "naver_url", "fetched_at", "loc_check")
+_UNIT_KEYS = ("dong", "floor_text", "floor", "direction", "price", "price_max", "tenant", "check", "low", "struct_check", "url", "exposure_date")
+
+
+def _merge_profile_rows(rows, tracked):
+    """card_merge 프로필(예 screen21)의 충족 줄을 기본 후보 줄에 합친다. 같은 단지·평형이 양쪽에 있으면 더 최근에 수집한 쪽 값을 쓰고,
+    단지마다 어느 조건으로 들어왔는지(sources, 기본 = '기본')를 붙인다. 프로필 쪽 오류는 기본 카드를 막지 않는다. (rows, profiles)"""
+    import realestate_scan
+    try:
+        import realestate_scan_profile as P
+        names = [n for n, v in ((realestate_scan._read_json(realestate_scan.CONFIG_PATH, {}) or {}).get("profiles") or {}).items()
+                 if isinstance(v, dict) and v.get("card_merge")]
+    except Exception as e:
+        return rows, [{"error": f"{type(e).__name__}: {e}"}]
+    by_key = {(r["naver_no"], r["area_label"]): r for r in rows}
+    tags, loc = {}, {}
+    for r in rows:
+        tags.setdefault(r["naver_no"], set()).add(DEFAULT_TAG)
+    profiles = []
+    for name in names:
+        try:
+            cr = P.card_rows(name)
+        except Exception as e:
+            profiles.append({"profile": name, "error": f"{type(e).__name__}: {e}"})
+            continue
+        if not cr:
+            continue
+        profiles.append({k: cr.get(k) for k in ("profile", "tag", "condition_text", "round", "pending")})
+        for pr in cr["rows"]:
+            row = {k: pr.get(k) for k in _ROW_KEYS}
+            row.update(units=[{k: u.get(k) for k in _UNIT_KEYS} for u in pr.get("units") or []], source=cr["tag"], is_new=False,
+                       change=None, prev_min_price=None, tracked=pr["naver_no"] in tracked, tracked_key=tracked.get(pr["naver_no"]))
+            key = (pr["naver_no"], pr["area_label"])
+            old = by_key.get(key)
+            if old is None or (row["fetched_at"] or "") > (old.get("fetched_at") or ""):
+                by_key[key] = row
+            tags.setdefault(pr["naver_no"], set()).add(cr["tag"])
+            loc[pr["naver_no"]] = loc.get(pr["naver_no"], False) or bool(pr.get("loc_check"))
+    order = [DEFAULT_TAG] + [p.get("tag") for p in profiles if p.get("tag")]
+    out = list(by_key.values())
+    for r in out:
+        r["sources"] = sorted(tags.get(r["naver_no"], {r.get("source")}), key=lambda t: order.index(t) if t in order else 99)
+        r["loc_check"] = loc.get(r["naver_no"], False)
+    out.sort(key=lambda r: (r["min_price"], float(r["area_label"]), r["name"] or ""))
+    return out, profiles
+
+
 def scan_payload():
     """후보 단지 스캔 결과(최근 회차). get_realestate_tracker 응답에는 넣지 않는다."""
     if not os.path.exists(SCAN_DB_PATH):
@@ -775,6 +824,7 @@ def scan_payload():
         rows = realestate_scan.result_rows(con, rid)
         diff = realestate_scan.round_diff(con, rid)
         done = con.execute("SELECT COUNT(*), SUM(status='ok'), SUM(requests) FROM scan_results WHERE round_id=?", (rid,)).fetchone()
+        fetched = dict(con.execute("SELECT naver_no, fetched_at FROM scan_results WHERE round_id=?", (rid,)).fetchall())
         units = {}
         for r in con.execute("""SELECT naver_no, area_label, dong, floor_text, floor, direction, price, price_max, tenant, tenant_check,
                                        low_floor, struct_check, rep_article_no, exposure_date FROM scan_units WHERE round_id=?
@@ -793,13 +843,15 @@ def scan_payload():
         r["prev_min_price"] = old
         r["change"] = (r["min_price"] - old) if old is not None else None
         r["is_new"] = bool(diff["prev"]) and r["naver_no"] in diff["new"]
+        r["source"], r["fetched_at"], r["loc_check"] = DEFAULT_TAG, fetched.get(r["naver_no"]), False
+    rows, profiles = _merge_profile_rows(rows, tracked)
     hidden = scan_hidden()
     groups = _group_scan(rows)
     return {"round": {"id": rid, "started_at": rnd[1], "finished_at": rnd[2], "status": rnd[3], "condition_text": rnd[4],
                       "message": rnd[5], "complexes_done": int(done[1] or 0), "complexes_tried": int(done[0] or 0),
                       "naver_requests": int(done[2] or 0), "kb_requests": rnd[6], "prev_round": diff["prev"]},
             "pending": {"id": pending[0], "started_at": pending[1], "status": pending[3], "message": pending[5]} if pending else None,
-            "rows": rows,
+            "rows": rows, "profiles": profiles,
             "complexes": [c for c in groups if c["naver_no"] not in hidden],
             "hidden": sorted(({"naver_no": no, **v} for no, v in hidden.items()), key=lambda h: (h.get("gu") or "", h.get("name") or ""))}
 

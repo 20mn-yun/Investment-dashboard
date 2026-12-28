@@ -385,7 +385,8 @@ class PayloadTest(unittest.TestCase):
         sent, lines = [], []
         import types
         fake_t = types.SimpleNamespace(tg_send=sent.append, load_config=lambda: {}, DB_PATH=":memory:")
-        with mock.patch.object(P, "load_profile", lambda n: self.cfg), mock.patch.object(P, "connect", lambda n: self.con), \
+        cfg = dict(self.cfg, sheet_env="TEST_SHEET_ID")
+        with mock.patch.object(P, "load_profile", lambda n: cfg), mock.patch.object(P, "connect", lambda n: self.con), \
                 mock.patch.object(P, "refresh_basis", lambda *a: 0), mock.patch.object(P, "basis_rule_text", lambda *a: "규칙"), \
                 mock.patch.object(P, "write_sheet", side_effect=AssertionError("시트 덮어씀")), \
                 mock.patch.object(P, "write_failure_line", lambda cfg, when, reason: lines.append(reason)), \
@@ -399,6 +400,147 @@ class PayloadTest(unittest.TestCase):
     def test_default_db_untouched(self):
         self.assertNotEqual(P.db_path("t"), S.DB_PATH)
         self.assertTrue(P.db_path("t").startswith(self.tmp.name))
+
+
+MINP = {
+    "districts": {"11111": "가상구", "33333": "다상구"}, "min_households": 1000, "judge_mode": "min_price", "entrance_check": True,
+    "areas": [{"label": "59", "price_min_eok": 19, "price_max_eok": 21, "kb_min_eok": 17, "kb_max_eok": 26},
+              {"label": "84", "price_min_eok": 19, "price_max_eok": 21, "kb_min_eok": 17, "kb_max_eok": 26}],
+    "approval_by_district": {"11111": "2014-01-01"},
+    "legal_dongs": {"allow": {"11111": ["가1동", "가2동"], "33333": ["*"]}, "deny": {"11111": ["가9동"], "33333": ["다9동"]}},
+    "exclude_names": ["가상공공"], "public_keywords": ["LH", "보금자리"], "card_merge": True, "card_tag": "19~21억",
+    "unhide_if_matched": ["가상A"], "title": "최저 호가 시험",
+}
+
+
+def minprof():
+    base = json.loads(json.dumps(BASE))
+    base["profiles"]["m"] = json.loads(json.dumps(MINP))
+    with mock.patch.object(S, "load_config", lambda: base):
+        return P.load_profile("m")
+
+
+class MinPriceStageTest(unittest.TestCase):
+    def info(self, **k):
+        d = {"hh": 1500, "dong": "가1동", "name": "가상A", "entrance": "계단식", "lawd": "11111", "approval": "2018-03-01"}
+        d.update(k)
+        return d
+
+    def test_filters_in_order(self):
+        c = minprof()
+        st = lambda **k: P.stage_min(c, self.info(**k), None)[:2]
+        self.assertEqual(st(hh=900), ("drop", "households"))
+        self.assertEqual(st(name="가상공공"), ("drop", "public_known"))
+        self.assertEqual(st(name="가상LH1단지"), ("drop", "public_suspect"))
+        self.assertEqual(st(dong="가9동"), ("drop", "location"))
+        self.assertEqual(st(entrance="복도식"), ("drop", "entrance"))
+        self.assertEqual(st(), ("keep", "pre"))
+        self.assertEqual(P.stage_min(c, self.info(dong="가5동"), None)[3]["location"], "check")
+        self.assertTrue(P.stage_min(c, self.info(approval="2013-12-31"), None)[3]["community"])
+        self.assertTrue(P.stage_min(c, self.info(approval=None), None)[3]["community"])
+        self.assertFalse(P.stage_min(c, self.info(lawd="33333", dong="다1동", approval="1999-01-01"), None)[3]["community"])
+        self.assertEqual(P.location_of(c, "33333", "다1동"), "ok")
+        self.assertEqual(P.location_of(c, "33333", "다9동"), "deny")
+
+    def test_kb_filter_either_area(self):
+        c = minprof()
+        st, step, _, fl = P.stage_min(c, self.info(), {"59": {"mid": 160000}, "84": {"mid": 250000}})
+        self.assertEqual((st, step, fl["labels"]), ("keep", "ok", ["84"]))
+        st, step, _, fl = P.stage_min(c, self.info(), {"59": {"mid": 160000}, "84": {"mid": 270000}})
+        self.assertEqual((st, step), ("drop", "kb"))
+        st, step, _, fl = P.stage_min(c, self.info(), {"84": {"mid": None}})
+        self.assertEqual((st, fl["labels"]), ("keep", ["84"]))
+
+    def test_judge_min(self):
+        c = minprof()
+        a = c["areas"][0]
+        self.assertEqual(P.judge_min(c, a, [190000, 230000])[0], "ok")
+        self.assertEqual(P.judge_min(c, a, [210000])[0], "ok")
+        self.assertEqual(P.judge_min(c, a, [185000, 195000])[:2], ("near", "가"))
+        self.assertEqual(P.judge_min(c, a, [185000, 215000])[0], "out")
+        self.assertEqual(P.judge_min(c, a, [214000])[:2], ("near", "나"))
+        self.assertEqual(P.judge_min(c, a, [215001])[0], "out")
+        self.assertEqual(P.judge_min(c, a, [])[0], "none")
+
+    def test_other_profiles_unchanged_by_new_options(self):
+        c = prof()
+        self.assertEqual((c["judge_mode"], c["entrance_check"], c["card_merge"], c["legal_dongs"]), ("basis", False, False, None))
+        self.assertNotIn("최저 호가", P.condition_text(c))
+
+
+class MinPricePayloadTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = mock.patch.object(S, "CACHE_DIR", self.tmp.name)
+        self.p.start()
+        self.cfg = minprof()
+        self.con = P.connect("m")
+        rows = [("k1", "11111", "가1동", "가상A", 1500, 2018, "901", '{"59": {"mid": 200000}, "84": {"mid": 240000}}', '["59", "84"]', "keep", "계단식",
+                 {"location": "ok", "community": False}),
+                ("k2", "11111", "가5동", "가상B", 1200, 2016, "902", '{"84": {"mid": 210000}}', '["84"]', "keep", "계단식, 복도식",
+                 {"location": "check", "community": False}),
+                ("k3", "11111", "가2동", "가상C", 2000, 2005, "903", '{"59": {"mid": 200000}}', '["59"]', "keep", "계단식",
+                 {"location": "ok", "community": True}),
+                ("k4", "33333", "다1동", "가상보금자리", 1100, 2012, None, None, "[]", "drop", None, {})]
+        for r in rows:
+            self.con.execute("""INSERT INTO scan_complexes (kb_no, lawd_cd, dong_name, name, households, build_year, naver_no, kb_prices, labels, stage, entrance,
+                                stage_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", r[:11] + ("공공택지 의심(보금자리)" if r[0] == "k4" else "",))
+            step = "public_suspect" if r[0] == "k4" else "ok"
+            self.con.execute("INSERT INTO profile_complexes (kb_no, filter_step, flags) VALUES (?,?,?)", (r[0], step, json.dumps(r[11])))
+        self.con.commit()
+        with mock.patch.object(S, "load_config", lambda: json.loads(json.dumps(BASE))):
+            self.rid, _ = S._open_round(self.con, self.cfg, False, condition="x")
+        mk = lambda price, uid, label, low=False, tenant=False, sc=False: dict(
+            unit_id=uid, price=price, price_max=price, excl_area=59.9 if label == "59" else 84.9, type_name=label + "A", tenant=tenant, check=False,
+            low=low, dong="101", floor_text="2/20" if low else "9/20", floor=2 if low else 9, direction="SS", rep_article_no=uid, article_nos=[uid],
+            exposure_date=None, area_label=label, entrance="계단식", struct_check=sc)
+        S.save_result(self.con, self.rid, {"naver_no": "901", "kb_no": "k1"}, "ok", 3, 1.0, 3,
+                      [mk(195000, "a1", "59", low=True), mk(205000, "a2", "59", tenant=True), mk(225000, "a3", "84")], "")
+        S.save_result(self.con, self.rid, {"naver_no": "902", "kb_no": "k2"}, "ok", 3, 1.0, 2, [mk(185000, "b1", "84", sc=True), mk(200000, "b2", "84")], "")
+        S.save_result(self.con, self.rid, {"naver_no": "903", "kb_no": "k3"}, "ok", 3, 1.0, 1, [mk(199000, "c1", "59")], "")
+        with self.con:
+            self.con.execute("UPDATE scan_rounds SET status='done', finished_at='2026-12-28T15:00:00' WHERE id=?", (self.rid,))
+
+    def tearDown(self):
+        self.con.close()
+        self.p.stop()
+        self.tmp.cleanup()
+
+    def test_payload_lists(self):
+        d = P.payload_min(self.cfg, self.con)
+        self.assertEqual([(r["name"], r["area_label"], r["min_price"], r["low_min"], r["tenant_min_price"]) for r in d["complexes"]],
+                         [("가상A", "59", 195000, True, 205000)])
+        self.assertEqual([(r["name"], r["area_label"], r["kind"]) for r in d["near"]], [("가상B", "84", "가")])
+        self.assertTrue(d["near"][0]["struct_check"] and d["near"][0]["loc_check"])
+        self.assertEqual([(r["name"], r["verdict"]) for r in d["community"]], [("가상C", "ok")])
+        self.assertEqual([r["name"] for r in d["public_suspect"]], ["가상보금자리"])
+        self.assertEqual(d["funnel"]["가상구"]["satisfied"], 1)
+        self.assertEqual(d["funnel"]["가상구"]["community"], 1)
+        self.assertNotIn("가상A", [r["name"] for r in d["near"]])
+
+    def test_card_rows_and_unhide(self):
+        with mock.patch.object(P, "load_profile", lambda n: self.cfg):
+            cr = P.card_rows("m")
+        self.assertEqual((cr["tag"], [r["name"] for r in cr["rows"]]), ("19~21억", ["가상A"]))
+        hp = os.path.join(self.tmp.name, "hidden.json")
+        S._write_json(hp, {"complexes": {"901": {"name": "가상A"}, "999": {"name": "다른"}}})
+        self.assertEqual(P.unhide_matched(self.cfg, P.payload_min(self.cfg, self.con), hp), ["가상A"])
+        self.assertEqual(list(S._read_json(hp, {})["complexes"]), ["999"])
+        self.assertEqual(P.unhide_matched(self.cfg, {"complexes": []}, hp), [])
+        self.assertIn("19~21억", P.summary_text_min(self.cfg, P.payload_min(self.cfg, self.con), ["가상A"]))
+
+    def test_report_skips_sheet_and_basis(self):
+        sent = []
+        import types
+        fake_t = types.SimpleNamespace(tg_send=sent.append, load_config=lambda: {}, DB_PATH=":memory:")
+        with mock.patch.object(P, "load_profile", lambda n: self.cfg), mock.patch.object(P, "connect", lambda n: self.con), \
+                mock.patch.object(P, "refresh_basis", side_effect=AssertionError("기준가 계산")), \
+                mock.patch.object(P, "write_sheet", side_effect=AssertionError("시트")), \
+                mock.patch.object(P, "unhide_matched", lambda *a: []), \
+                mock.patch.dict(sys.modules, {"realestate_trades": fake_t}):
+            self.assertEqual(P.run_report("m"), 0)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("충족 1곳", sent[0])
 
 
 if __name__ == "__main__":

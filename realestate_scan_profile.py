@@ -28,7 +28,10 @@ import realestate_scan as S
 PROFILE_DEFAULTS = {"min_households": 1000, "min_approval_date": None, "entrance": None, "basis_discount": 0.10,
                     "max_naver_requests": 500, "sheet_env": None, "sheet_title": None, "title": None,
                     "basis_fallback_top_n": None, "near_pct": 5, "near_over_eok": 0.5, "kb_filter": True, "fixed_list": False,
-                    "basis_mode": "peak_avg", "basis_from": None, "basis_to": None}
+                    "basis_mode": "peak_avg", "basis_from": None, "basis_to": None,
+                    "judge_mode": "basis", "approval_by_district": None, "legal_dongs": None, "exclude_names": [],
+                    "public_keywords": [], "entrance_check": False, "card_merge": False, "card_tag": None, "unhide_if_matched": []}
+JUDGE_MODES = ("basis", "min_price")
 BASIS_MODES = ("peak_avg", "year_max")
 SHEET_TABS = ("후보 단지", "충족 매물", "아깝게 미달", "조건·기준")
 DIR_KO = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향",
@@ -51,6 +54,8 @@ def load_profile(name):
     cfg.update(json.loads(json.dumps(prof)))
     cfg["profile"] = name
     cfg["title"] = cfg.get("title") or name
+    if cfg["judge_mode"] not in JUDGE_MODES:
+        raise ProfileError(f"judge_mode 는 {' | '.join(JUDGE_MODES)} 중 하나")
     if cfg["basis_mode"] not in BASIS_MODES:
         raise ProfileError(f"basis_mode 는 {' | '.join(BASIS_MODES)} 중 하나")
     if cfg["basis_mode"] == "year_max" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(cfg.get("basis_from") or "")):
@@ -80,11 +85,15 @@ def connect(name):
             kb_no TEXT PRIMARY KEY, lawd_cd TEXT, name TEXT, households INTEGER, approval_date TEXT, selected_on TEXT NOT NULL
         );
     """)
+    if "flags" not in {r[1] for r in con.execute("PRAGMA table_info(profile_complexes)")}:
+        con.execute("ALTER TABLE profile_complexes ADD COLUMN flags TEXT")
     con.commit()
     return con
 
 
 def condition_text(cfg):
+    if cfg.get("judge_mode") == "min_price":
+        return condition_text_min(cfg)
     gu = "·".join(v.replace("구", "") for v in cfg["districts"].values())
     parts = [f"{a['label']}㎡ {a['price_min_eok']:g}~{a['price_max_eok']:g}억" for a in sorted(cfg["areas"], key=lambda a: a["excl_min"])]
     since = f" · 준공 {cfg['min_approval_date'][:4]}년 이후" if cfg.get("min_approval_date") else ""
@@ -328,10 +337,18 @@ def _run_kb(cfg, realestate_kb, refresh, dry):
                 hh, = con.execute("SELECT households FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
                 pinfo = con.execute("SELECT approval_date FROM profile_complexes WHERE kb_no=?", (kb_no,)).fetchone()
                 approval = pinfo[0] if pinfo else None
-                st, step, note = stage_for(cfg, hh, approval, {a["label"]: {"mid": None} for a in cfg["areas"]})
-                if step in ("households", "approval"):
-                    _set_stage(con, kb_no, st, step, note, [])
-                    continue
+                minmode = cfg.get("judge_mode") == "min_price"
+                if minmode:
+                    info = _complex_info(con, kb_no, lawd, approval)
+                    st, step, note, flags = stage_min(cfg, info, None)
+                    if st == "drop":
+                        _set_stage(con, kb_no, st, step, note, [], flags)
+                        continue
+                else:
+                    st, step, note = stage_for(cfg, hh, approval, {a["label"]: {"mid": None} for a in cfg["areas"]})
+                    if step in ("households", "approval"):
+                        _set_stage(con, kb_no, st, step, note, [])
+                        continue
                 has_types, price_at = con.execute("SELECT types IS NOT NULL, price_at FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
                 if refresh or not has_types:
                     counts["type"] += 1
@@ -355,11 +372,16 @@ def _run_kb(cfg, realestate_kb, refresh, dry):
                         con.execute("UPDATE scan_complexes SET kb_prices=?, price_at=? WHERE kb_no=?",
                                     (json.dumps(prices, ensure_ascii=False), S._now(), kb_no))
                 prices = {a["label"]: prices[a["label"]] for a in cfg["areas"] if a["label"] in prices}
-                st, step, note = stage_for(cfg, hh, approval, prices)
+                flags = None
+                if minmode:
+                    st, step, note, flags = stage_min(cfg, info, prices)
+                else:
+                    st, step, note = stage_for(cfg, hh, approval, prices)
                 naver_no = con.execute("SELECT naver_no FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()[0]
                 if st == "keep" and not naver_no:
                     st, step, note = "drop", "naver_no", "네이버 단지 번호 없음(KB)"
-                _set_stage(con, kb_no, st, step, note, [a["label"] for a in cfg["areas"] if a["label"] in prices] if st == "keep" else [])
+                labels = (flags or {}).get("labels") if minmode else [a["label"] for a in cfg["areas"] if a["label"] in prices]
+                _set_stage(con, kb_no, st, step, note, labels if st == "keep" else [], flags)
             print(f"  → {district_counts(con, cfg, lawd)}", flush=True)
     except realestate_kb.KBBlocked as e:
         print(f"KB 차단 응답으로 멈춤: {e} (요청 {kb.requests}회, {time.time() - t0:.0f}초)", flush=True)
@@ -368,8 +390,12 @@ def _run_kb(cfg, realestate_kb, refresh, dry):
     secs = time.time() - t0
     print(f"KB 단계 끝: 요청 {kb.requests}회(단지 목록 {counts['list']}, 기본정보 {counts['main']}, 타입 {counts['type']}, 시세 {counts['price']}), {secs:.0f}초", flush=True)
     _write_stage_stat(cfg, {"at": S._now(), "requests": kb.requests, "seconds": round(secs, 1), "detail": counts})
-    n = refresh_basis(con, cfg)
-    print(f"기준가 계산: 단지 {n}개", flush=True)
+    if cfg.get("judge_mode") != "min_price":
+        n = refresh_basis(con, cfg)
+        print(f"기준가 계산: 단지 {n}개", flush=True)
+    else:
+        for lawd, gu in cfg["districts"].items():
+            print(f"  [{gu}] {funnel_min(con, cfg, lawd)}", flush=True)
     est = estimate(con, cfg)
     print(f"네이버 조회 대상 단지 {est['complexes']}개, 예상 요청 약 {est['requests']}회(상한 {cfg['max_naver_requests']}회)", flush=True)
     return 0
@@ -380,11 +406,13 @@ def _has_area(con, kb_no, a):
     return any(S.area_for({"areas": [a]}, t.get("excl")) for t in types)
 
 
-def _set_stage(con, kb_no, st, step, note, labels):
+def _set_stage(con, kb_no, st, step, note, labels, flags=None):
     with con:
         con.execute("UPDATE scan_complexes SET stage=?, stage_note=?, labels=? WHERE kb_no=?", (st, note, json.dumps(labels), kb_no))
         con.execute("INSERT INTO profile_complexes (kb_no, filter_step) VALUES (?,?) ON CONFLICT(kb_no) DO UPDATE SET filter_step=excluded.filter_step",
                     (kb_no, step))
+        if flags is not None:
+            con.execute("UPDATE profile_complexes SET flags=? WHERE kb_no=?", (json.dumps(flags, ensure_ascii=False), kb_no))
 
 
 def _stage_stat_path(cfg):
@@ -552,7 +580,8 @@ def estimate(con, cfg):
     cands = S.candidates(con, cfg)
     last = {no: req for no, req in con.execute("""SELECT naver_no, requests FROM scan_results r
                                                   WHERE status='ok' AND round_id=(SELECT MAX(round_id) FROM scan_results x WHERE x.naver_no=r.naver_no AND x.status='ok')""")}
-    req = len({c["lawd_cd"] for c in cands}) + sum(last.get(c["naver_no"]) or 2 for c in cands)
+    extra = lambda c: (2 * len(c["labels"]) if cfg.get("entrance_check") and (c["entrance"] or "") != "계단식" else 0)
+    req = len({c["lawd_cd"] for c in cands}) + sum(last.get(c["naver_no"]) or (2 + extra(c)) for c in cands)
     return {"complexes": len(cands), "requests": req}
 
 
@@ -569,6 +598,21 @@ def scan_complex(fl, cfg, c, track_cfg):
                 types[t["number"]] = t
     if not types:
         return [], 0, "대상 평형 타입 없음(네이버)"
+    check = bool(cfg.get("entrance_check"))
+    kb_stair = (c.get("entrance") or "") == "계단식"
+    ents = {}
+    if check:
+        for no, t in types.items():
+            if kb_stair:
+                ents[no] = "계단식"
+                continue
+            d = fl.call(S.PYEONG_DETAIL_API.format(c["naver_no"], no)) or {}
+            ents[no] = S.ENTRANCE_CODES.get(str(d.get("entranceType") or ""))
+        types = {no: dict(t, entrance=ents[no]) for no, t in types.items()}
+        corridor = [no for no, e in ents.items() if e == "복도식"]
+        if corridor and len(corridor) == len(types):
+            return [], 0, "대상 평형 타입 모두 복도식(네이버)"
+        types = {no: t for no, t in types.items() if no not in corridor}
     raw = fl.sale_articles(c["naver_no"], list(types))
     kw, mv = track_cfg.get("tenant_keywords", []), track_cfg.get("movein_keywords", [])
     units = L.merge_units([L.parse_group(it, kw, mv) for it in raw], {}, int(track_cfg.get("low_floor_max", 3)))
@@ -577,8 +621,13 @@ def scan_complex(fl, cfg, c, track_cfg):
         a = S.area_for(cfg, u.get("excl_area"))
         if not a:
             continue
-        out.append(dict(u, unit_id=f"naver-{u['rep_article_no']}", area_label=a["label"], entrance=None, struct_check=False))
-    return out, len(units), ""
+        ent = None
+        if check:
+            ent, _src = S.type_entrance({"entrance": "계단식"}, u, types, c.get("entrance"))
+            if ent == "복도식":
+                continue
+        out.append(dict(u, unit_id=f"naver-{u['rep_article_no']}", area_label=a["label"], entrance=ent, struct_check=check and ent is None))
+    return out, len(units), ",".join(sorted({str(e) for e in ents.values()})) if check else ""
 
 
 def run_naver(name, new=False, dry=False, only=None):
@@ -672,6 +721,8 @@ def payload(name, con=None):
     if own:
         path = db_path(name)
         if not os.path.exists(path):
+            if cfg.get("judge_mode") == "min_price":
+                return payload_min(cfg, None)
             return {"profile": name, "title": cfg["title"], "condition_text": condition_text(cfg), "round": None,
                     "complexes": [], "undecided": [], "near": [], "all_rows": [], "fixed": [], "fixed_selected_on": None,
                     "diff": {"prev": None, "prev_at": None, "new": [], "removed": [], "changed": [], "relisted": 0, "relisted_units": []}, "funnel": {}}
@@ -684,6 +735,8 @@ def payload(name, con=None):
 
 
 def _payload(cfg, con):
+    if cfg.get("judge_mode") == "min_price":
+        return payload_min(cfg, con)
     rnd = _shown_round(con)
     base = {"profile": cfg["profile"], "title": cfg["title"], "condition_text": condition_text(cfg), "round": rnd,
             "basis_mode": cfg.get("basis_mode", "peak_avg"), "ref_label": ref_label(cfg),
@@ -1161,9 +1214,11 @@ def run_report(name, no_sheet=False, no_telegram=False, fail_reason=None):
     """기준가를 다시 계산하고 시트·텔레그램. 회차가 완료가 아니거나 fail_reason(예약 스크립트가 단계 실패를 넘김)이 있으면
     시트는 지난 결과를 두고 '조건·기준' 맨 위에 실패 줄만 넣고, 텔레그램은 실패 알림 1건."""
     cfg = load_profile(name)
+    minmode = cfg.get("judge_mode") == "min_price"
     con = connect(name)
     try:
-        refresh_basis(con, cfg)
+        if not minmode:
+            refresh_basis(con, cfg)
         p = _payload(cfg, con)
     finally:
         con.close()
@@ -1172,8 +1227,8 @@ def run_report(name, no_sheet=False, no_telegram=False, fail_reason=None):
         fail_reason = f"회차 상태 {rnd.get('status') or '없음'}" + (f": {rnd['message']}" if rnd.get("message") else "")
     if fail_reason:
         when = datetime.now().strftime("%Y-%m-%d %H:%M")
-        sheet_note = "시트: 지난 결과 유지"
-        if not no_sheet:
+        sheet_note = "시트: 지난 결과 유지" if cfg.get("sheet_env") else "시트 없음(카드만)"
+        if not no_sheet and cfg.get("sheet_env"):
             try:
                 write_failure_line(cfg, when, fail_reason)
                 sheet_note += ", '조건·기준' 맨 위에 실패 줄 추가"
@@ -1185,6 +1240,15 @@ def run_report(name, no_sheet=False, no_telegram=False, fail_reason=None):
             T.tg_send(failure_text(cfg, when, fail_reason, sheet_note))
         return 1
     sheet_note = ""
+    if minmode:
+        unhidden = unhide_matched(cfg, p)
+        n = len({r["naver_no"] for r in p["complexes"]})
+        print(f"충족 {n}곳(평형 {len(p['complexes'])}줄), 아깝게 제외 {len(p['near'])}줄, 커뮤니티 확인 필요 {len(p['community'])}줄, "
+              f"공공택지 의심 {len(p['public_suspect'])}곳, 숨김에서 꺼냄 {', '.join(unhidden) or '없음'}", flush=True)
+        if not no_telegram:
+            import realestate_trades as T
+            T.tg_send(summary_text_min(cfg, p, unhidden))
+        return 0
     if not no_sheet:
         try:
             sid, created = write_sheet(cfg, p)
@@ -1198,6 +1262,269 @@ def run_report(name, no_sheet=False, no_telegram=False, fail_reason=None):
         import realestate_trades as T
         T.tg_send(summary_text(cfg, p, sheet_note))
     return 0
+
+
+def condition_text_min(cfg):
+    """judge_mode min_price 조건 문구."""
+    gu = "·".join(v.replace("구", "") for v in cfg["districts"].values())
+    labs = "·".join(a["label"] for a in sorted(cfg["areas"], key=lambda a: a["excl_min"]))
+    a0 = cfg["areas"][0]
+    text = (f"{gu} · {cfg['min_households']:,}세대 이상 · {labs}㎡ 단지·평형별 최저 호가 {a0['price_min_eok']:g}~{a0['price_max_eok']:g}억")
+    since = cfg.get("approval_by_district") or {}
+    if since:
+        gs = "·".join(cfg["districts"].get(l, l).replace("구", "") for l in since)
+        text += f" · {gs} {min(since.values())[:4]}년 이후 준공"
+    if cfg.get("entrance_check"):
+        text += " · 복도식 제외"
+    if cfg.get("legal_dongs"):
+        text += " · 입지(법정동) 거르기"
+    return text
+
+
+def _complex_info(con, kb_no, lawd, approval):
+    hh, dong, name, ent = con.execute("SELECT households, dong_name, name, entrance FROM scan_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+    umd = con.execute("SELECT umd_nm FROM profile_complexes WHERE kb_no=?", (kb_no,)).fetchone()
+    return {"hh": hh, "dong": dong or (umd[0] if umd else None), "name": name, "entrance": ent, "lawd": lawd, "approval": approval}
+
+
+def location_of(cfg, lawd, dong):
+    """법정동 입지: 'ok'(통과 목록), 'deny'(제외 목록), 'check'(두 목록에 없음 → 입지 확인 필요). 설정이 없으면 'ok'."""
+    ld = cfg.get("legal_dongs")
+    if not ld:
+        return "ok"
+    d = _norm(dong)
+    if d and d in {_norm(x) for x in (ld.get("deny") or {}).get(lawd, [])}:
+        return "deny"
+    allow = {_norm(x) for x in (ld.get("allow") or {}).get(lawd, [])}
+    if "*" in allow or (d and d in allow):
+        return "ok"
+    return "check"
+
+
+def stage_min(cfg, info, prices):
+    """judge_mode min_price 의 단지 거르기. (stage, filter_step, note, flags). prices 가 None 이면 KB 시세 앞 단계까지만.
+    순서: 세대수 → 공공택지(이름 목록·키워드) → 입지(법정동) → 연식(구별, 미달이면 커뮤니티 확인 필요 표시만) → 단지 전체 복도식(KB) → KB 일반가."""
+    flags = {"location": None, "community": False, "labels": []}
+    hh, name = info["hh"], info["name"] or ""
+    if hh is None or hh < cfg["min_households"]:
+        return "drop", "households", f"세대수 {hh}", flags
+    if _norm(name) in {_norm(x) for x in cfg.get("exclude_names") or []}:
+        return "drop", "public_known", "공공택지(제외 목록)", flags
+    kw = [k for k in cfg.get("public_keywords") or [] if k and k in name]
+    if kw:
+        return "drop", "public_suspect", f"공공택지 의심({', '.join(kw)})", flags
+    loc = location_of(cfg, info["lawd"], info["dong"])
+    if loc == "deny":
+        return "drop", "location", f"입지 제외({info['dong']})", flags
+    flags["location"] = loc
+    note = []
+    since = (cfg.get("approval_by_district") or {}).get(info["lawd"])
+    ap = info.get("approval")
+    if since and (not ap or (ap if len(ap) == 10 else ap + "-12-31") < since):
+        flags["community"] = True
+        note.append(f"준공 {ap or '모름'} — 커뮤니티 확인 필요")
+    if (info.get("entrance") or "").strip() == "복도식":
+        return "drop", "entrance", "단지 전체 복도식(KB)", flags
+    if prices is None:
+        return "keep", "pre", "; ".join(note), flags
+    st, step, kb_note = stage_for(dict(cfg, min_approval_date=None, kb_filter=True), hh, ap, prices)
+    if st == "drop":
+        return st, step, kb_note, flags
+    flags["labels"] = [a["label"] for a in cfg["areas"] if a["label"] in prices and _kb_in(a, prices[a["label"]])]
+    return "keep", "ok", "; ".join(note + ([kb_note] if kb_note else [])), flags
+
+
+def _kb_in(a, p):
+    mid = (p or {}).get("mid")
+    lo, hi = S.to_manwon(a.get("kb_min_eok")), S.to_manwon(a.get("kb_max_eok"))
+    return mid is None or ((lo is None or mid >= lo) and (hi is None or mid <= hi))
+
+
+def _flags(v):
+    try:
+        return json.loads(v) if v else {}
+    except ValueError:
+        return {}
+
+
+def funnel_min(con, cfg, lawd, satisfied=None):
+    """구별 단지 수: 전체 → 1,000세대 이상 → 입지·공공택지·연식 통과(커뮤니티 확인 필요는 따로) → KB 거르기 후 → 충족."""
+    rows = con.execute("""SELECT p.filter_step, p.flags FROM scan_complexes c LEFT JOIN profile_complexes p ON p.kb_no=c.kb_no
+                          WHERE c.lawd_cd=?""", (lawd,)).fetchall()
+    gone = {None, "households", "public_known", "public_suspect", "location"}
+    big = [r for r in rows if r[0] not in (None, "households")]
+    rest = [r for r in rows if r[0] not in gone]
+    comm = [r for r in rest if _flags(r[1]).get("community")]
+    pre = [r for r in rest if not _flags(r[1]).get("community")]
+    kb = [r for r in pre if r[0] == "ok"]
+    out = {"total": len(rows), "households": len(big),
+           "public": sum(1 for r in rows if r[0] in ("public_known", "public_suspect")),
+           "location_out": sum(1 for r in rows if r[0] == "location"), "pre": len(pre), "community": len(comm), "kb": len(kb)}
+    if satisfied is not None:
+        out["satisfied"] = satisfied
+    return out
+
+
+def judge_min(cfg, area, prices):
+    """최저 호가 판정. ('ok'|'near'|'out', kind, gap). near 가: 최저 호가 < 하한이지만 범위 안 매물 있음, 나: 상한 < 최저 ≤ 상한 + near_over_eok."""
+    if not prices:
+        return "none", None, None
+    lo, hi = S.to_manwon(area["price_min_eok"]), S.to_manwon(area["price_max_eok"])
+    mn = min(prices)
+    if lo <= mn <= hi:
+        return "ok", None, None
+    if mn < lo:
+        n = sum(1 for p in prices if lo <= p <= hi)
+        return ("near", "가", f"최저 {_money(mn)} — 범위 안 매물 {n}건") if n else ("out", None, None)
+    if mn <= hi + S.to_manwon(cfg["near_over_eok"]):
+        return "near", "나", f"상한 {_money(mn - hi)} 초과"
+    return "out", None, None
+
+
+def payload_min(cfg, con, rid=None):
+    """judge_mode min_price 결과. complexes(충족 단지·평형, 카드에 합치는 줄), near(아깝게 제외 가·나), community(커뮤니티 확인 필요),
+    public_suspect(공공택지 의심), location_check(입지 확인 필요인 충족 줄), not_scanned, funnel."""
+    base = {"profile": cfg["profile"], "title": cfg["title"], "condition_text": condition_text(cfg), "judge_mode": "min_price",
+            "card_tag": cfg.get("card_tag"), "round": None, "complexes": [], "near": [], "community": [], "public_suspect": [],
+            "location_check": [], "not_scanned": [], "all_rows": [], "funnel": {},
+            "near_text": {"가": f"최저 호가가 하한 미만이지만 범위 안 매물이 있음",
+                          "나": f"최저 호가가 상한 초과 {_money(S.to_manwon(cfg['near_over_eok']))} 이내"}}
+    if con is None:
+        return base
+    rnd = _shown_round(con) if rid is None else None
+    if rid is not None:
+        row = con.execute("SELECT id, started_at, finished_at, status, condition_text, message, kb_requests, naver_requests, kb_seconds, naver_seconds "
+                          "FROM scan_rounds WHERE id=?", (rid,)).fetchone()
+        rnd = dict(zip(("id", "started_at", "finished_at", "status", "condition_text", "message", "kb_requests", "naver_requests",
+                        "kb_seconds", "naver_seconds"), row)) if row else None
+    base["public_suspect"] = [{"gu": cfg["districts"].get(l, ""), "dong_name": d, "name": n, "households": h, "build_year": b, "note": note}
+                              for l, d, n, h, b, note in con.execute(
+                                  """SELECT c.lawd_cd, c.dong_name, c.name, c.households, c.build_year, c.stage_note FROM scan_complexes c
+                                     JOIN profile_complexes p ON p.kb_no=c.kb_no WHERE p.filter_step='public_suspect' ORDER BY c.lawd_cd, c.name""")
+                              if l in cfg["districts"]]
+    if not rnd:
+        base["funnel"] = {gu: funnel_min(con, cfg, lawd) for lawd, gu in cfg["districts"].items()}
+        return base
+    rid = rnd["id"]
+    res = {no: (st, at) for no, st, at in con.execute("SELECT naver_no, status, fetched_at FROM scan_results WHERE round_id=?", (rid,))}
+    rnd.update({"complexes_tried": len(res), "complexes_done": sum(1 for st, _ in res.values() if st == "ok")})
+    units_by = {}
+    for r in con.execute("""SELECT naver_no, area_label, dong, floor_text, floor, direction, price, price_max, tenant, tenant_check, low_floor,
+                                   struct_check, entrance, rep_article_no, exposure_date, type_name, excl_area FROM scan_units WHERE round_id=?
+                            ORDER BY price, dong, floor""", (rid,)):
+        u = dict(zip(("naver_no", "area_label", "dong", "floor_text", "floor", "direction", "price", "price_max", "tenant", "check", "low",
+                      "struct_check", "entrance", "rep_article_no", "exposure_date", "type_name", "excl_area"), r))
+        u.update(tenant=bool(u["tenant"]), check=bool(u["check"]), low=bool(u["low"]), struct_check=bool(u["struct_check"]),
+                 url=S.ARTICLE_LINK.format(u["rep_article_no"]) if u.get("rep_article_no") else None,
+                 direction_ko=DIR_KO.get(u.get("direction") or "", u.get("direction")))
+        units_by.setdefault((r[0], r[1]), []).append(u)
+    rows = con.execute("""SELECT c.kb_no, c.lawd_cd, c.dong_name, c.name, c.households, c.build_year, c.naver_no, c.kb_prices, c.labels, c.entrance,
+                                 p.approval_date, p.flags
+                          FROM scan_complexes c JOIN profile_complexes p ON p.kb_no=c.kb_no WHERE c.stage='keep' AND c.naver_no IS NOT NULL""").fetchall()
+    out = {"complexes": [], "near": [], "community": [], "not_scanned": [], "all_rows": []}
+    seen = set()
+    for kb_no, lawd, dong, nm, hh, by, no, kbp, labels, ent, appr, fl in rows:
+        if lawd not in cfg["districts"] or no in seen:
+            continue
+        seen.add(no)
+        fl = _flags(fl)
+        kbp = json.loads(kbp or "{}")
+        st, at = res.get(no, (None, None))
+        if st != "ok":
+            out["not_scanned"].append({"gu": cfg["districts"][lawd], "name": nm, "naver_no": no, "status": st or "조회 안 함"})
+            continue
+        for a in cfg["areas"]:
+            if a["label"] not in json.loads(labels or "[]"):
+                continue
+            us = units_by.get((no, a["label"]), [])
+            prices = [u["price"] for u in us]
+            verdict, kind, gap = judge_min(cfg, a, prices)
+            ten = [u["price"] for u in us if u["tenant"]]
+            r = {"kb_no": kb_no, "naver_no": no, "lawd_cd": lawd, "gu": cfg["districts"][lawd], "dong_name": dong, "name": nm, "households": hh,
+                 "build_year": by, "approval_date": appr, "area_label": a["label"], "kb_mid": (kbp.get(a["label"]) or {}).get("mid"),
+                 "kb_entrance": ent, "location": fl.get("location"), "loc_check": fl.get("location") == "check",
+                 "community": bool(fl.get("community")), "count": len(us), "units_total": len(us),
+                 "min_price": min(prices) if prices else None, "tenant_min_price": min(ten) if ten else None,
+                 "struct_check": any(u["struct_check"] for u in us), "low_min": bool(us and us[0]["low"]),
+                 "verdict": verdict, "kind": kind, "gap": gap, "units": us, "naver_url": S.COMPLEX_LINK.format(no), "fetched_at": at}
+            out["all_rows"].append(r)
+            if r["community"]:
+                out["community"].append(r)
+            elif verdict == "ok":
+                out["complexes"].append(r)
+            elif verdict == "near":
+                out["near"].append(r)
+    out["complexes"].sort(key=lambda r: (r["min_price"], float(r["area_label"]), r["name"] or ""))
+    out["near"].sort(key=lambda r: (r["kind"], r["min_price"], r["name"] or ""))
+    out["community"].sort(key=lambda r: (r["gu"], r["name"] or "", float(r["area_label"])))
+    sat = {}
+    for r in out["complexes"]:
+        sat.setdefault(r["lawd_cd"], set()).add(r["naver_no"])
+    base.update(out, round=rnd, location_check=[r for r in out["complexes"] if r["loc_check"]],
+                funnel={gu: funnel_min(con, cfg, lawd, len(sat.get(lawd, ()))) for lawd, gu in cfg["districts"].items()})
+    return base
+
+
+def card_rows(name):
+    """기본 후보 카드에 합칠 줄(card_merge 프로필만). 마지막으로 끝난 회차(없으면 가장 최근 회차)의 충족 단지·평형."""
+    cfg = load_profile(name)
+    if not cfg.get("card_merge"):
+        return None
+    path = db_path(name)
+    if not os.path.exists(path):
+        return {"profile": name, "tag": cfg.get("card_tag") or name, "condition_text": condition_text(cfg), "round": None, "rows": []}
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        done = con.execute("SELECT MAX(id) FROM scan_rounds WHERE status='done'").fetchone()[0]
+        p = payload_min(cfg, con, done) if done else payload_min(cfg, con)
+        last = _shown_round(con)
+    finally:
+        con.close()
+    pend = last if last and p["round"] and last["id"] > p["round"]["id"] else None
+    return {"profile": name, "tag": cfg.get("card_tag") or name, "condition_text": p["condition_text"], "round": p["round"],
+            "pending": {k: pend[k] for k in ("id", "started_at", "status", "message")} if pend else None, "rows": p["complexes"]}
+
+
+def unhide_matched(cfg, p, path=None):
+    """unhide_if_matched 에 적은 이름의 단지가 이번 결과에서 충족이면 기본 후보 카드 숨김 목록에서 꺼낸다. 꺼낸 단지 이름 목록."""
+    want = {_norm(x) for x in cfg.get("unhide_if_matched") or []}
+    hits = {r["naver_no"]: r["name"] for r in p.get("complexes") or [] if _norm(r["name"]) in want}
+    if not hits:
+        return []
+    path = path or S.HIDDEN_PATH
+    d = S._read_json(path, {}) or {}
+    items = d.setdefault("complexes", {})
+    out = [hits[no] for no in hits if items.pop(no, None) is not None]
+    if out:
+        S._write_json(path, d)
+    return sorted(out)
+
+
+def summary_text_min(cfg, p, unhidden=()):
+    rnd = p["round"] or {}
+    st = {"done": "완료", "paused": "멈춤(다음 실행에서 이어받음)", "blocked": "차단 응답으로 멈춤", "running": "진행 중"}.get(rnd.get("status"), rnd.get("status"))
+    cx = {r["naver_no"] for r in p["complexes"]}
+    lines = [f"[부동산] {cfg['title']} 스캔 {st} — 충족 {len(cx)}곳(평형 {len(p['complexes'])}줄)", p["condition_text"]]
+    for r in p["complexes"][:12]:
+        tag = " · ".join(x for x in ("입지 확인 필요" if r["loc_check"] else "", "구조 확인 필요" if r["struct_check"] else "") if x)
+        lines.append(f"· {r['gu'].replace('구', '')} {r['name']} {r['area_label']}㎡ 최저 {r['min_price'] / 10000:.2f}억" + (f" ({tag})" if tag else ""))
+    if len(p["complexes"]) > 12:
+        lines.append(f"… 외 {len(p['complexes']) - 12}줄")
+    for k in ("가", "나"):
+        rows = [r for r in p["near"] if r["kind"] == k]
+        if rows:
+            lines.append(f"아깝게 제외 {k}) {len(rows)}줄: " + ", ".join(f"{r['name']} {r['area_label']}㎡ {r['min_price'] / 10000:.2f}억" for r in rows[:6]))
+    if p["community"]:
+        lines.append(f"커뮤니티 확인 필요 {len({r['naver_no'] for r in p['community']})}곳(카드에 안 넣음)")
+    if p["public_suspect"]:
+        lines.append(f"공공택지 의심 {len(p['public_suspect'])}곳(카드에 안 넣음)")
+    if unhidden:
+        lines.append("숨김에서 꺼냄: " + ", ".join(unhidden))
+    if rnd.get("message"):
+        lines.append(f"메모: {rnd['message']}")
+    lines.append(f"요청 KB {rnd.get('kb_requests') if rnd.get('kb_requests') is not None else '-'}회 · 네이버 {rnd.get('naver_requests') or 0}회")
+    lines.append("대시보드 '부동산 매물 추적' 탭의 후보 단지 카드에서 확인('" + (cfg.get("card_tag") or cfg["profile"]) + "' 딱지)")
+    return "\n".join(lines)
 
 
 def status(name):

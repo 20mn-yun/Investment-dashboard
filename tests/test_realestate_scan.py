@@ -219,6 +219,37 @@ class GroupHideTest(unittest.TestCase):
         self.assertEqual([a["area_label"] for a in g[0]["areas"]], ["59", "84"])
         self.assertEqual(g[0]["min_price"], 95000)
 
+    def test_merge_profile_rows(self):
+        import realestate_scan_profile as P
+        base = [dict(r, source="기본", fetched_at="2026-12-26T10:30:00", loc_check=False) for r in self.rows]
+        prof = {"profile": "m", "tag": "19~21억", "condition_text": "조건", "round": {"id": 1}, "pending": None, "rows": [
+            {"naver_no": "902", "area_label": "84", "min_price": 199000, "count": 5, "fetched_at": "2026-12-28T15:00:00", "loc_check": False,
+             "name": "가상단지A", "units": [{"price": 199000, "dong": "1", "type_name": "84A"}]},
+            {"naver_no": "901", "area_label": "84", "min_price": 200000, "count": 4, "fetched_at": "2026-12-20T15:00:00", "loc_check": False,
+             "name": "가상단지B", "units": []},
+            {"naver_no": "905", "area_label": "59", "min_price": 195000, "count": 2, "fetched_at": "2026-12-28T15:00:00", "loc_check": True,
+             "name": "가상단지E", "units": []}]}
+        cfg = {"profiles": {"m": {"card_merge": True}, "b": {"card_merge": False}}}
+        import realestate_scan
+        with mock.patch.object(realestate_scan, "_read_json", lambda path, d: cfg), mock.patch.object(P, "card_rows", lambda n: prof):
+            rows, profiles = self.T._merge_profile_rows(base, {"905": "k5"})
+        by = {(r["naver_no"], r["area_label"]): r for r in rows}
+        self.assertEqual(by[("902", "84")]["min_price"], 199000)
+        self.assertEqual(by[("902", "84")]["source"], "19~21억")
+        self.assertEqual(by[("902", "59")]["min_price"], 95000)
+        self.assertEqual(by[("901", "84")]["min_price"], 120000)
+        self.assertEqual(by[("902", "59")]["sources"], ["기본", "19~21억"])
+        self.assertEqual(by[("903", "59")]["sources"], ["기본"])
+        self.assertEqual((by[("905", "59")]["sources"], by[("905", "59")]["loc_check"], by[("905", "59")]["tracked"]), (["19~21억"], True, True))
+        self.assertEqual([p["tag"] for p in profiles], ["19~21억"])
+        g = self.T._group_scan(rows)
+        self.assertEqual(len(g), 4)
+        with mock.patch.object(realestate_scan, "_read_json", lambda path, d: cfg), \
+                mock.patch.object(P, "card_rows", side_effect=RuntimeError("x")):
+            rows2, profiles2 = self.T._merge_profile_rows(base, {})
+        self.assertEqual(len(rows2), len(base))
+        self.assertIn("error", profiles2[0])
+
     def test_hide_and_unhide_keep_data(self):
         with mock.patch.object(self.T, "scan_payload", return_value={"rows": self.rows}):
             self.T.hide_scan({"complex_no": "902"})

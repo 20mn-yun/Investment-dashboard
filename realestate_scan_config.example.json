@@ -30,6 +30,23 @@
       "max_naver_requests": 500,
       "sheet_env": "EXAMPLE_SHEET_ID",
       "sheet_title": "다른 조건 후보 단지"
+    },
+    "minprice_example": {
+      "title": "최저 호가 후보 단지",
+      "districts": {"11440": "마포구"},
+      "min_households": 1000,
+      "areas": [{"label": "59", "price_min_eok": null, "price_max_eok": null, "kb_min_eok": null, "kb_max_eok": null}],
+      "judge_mode": "min_price",
+      "entrance_check": true,
+      "approval_by_district": {"11440": "2014-01-01"},
+      "legal_dongs": {"allow": {"11440": []}, "deny": {"11440": []}},
+      "exclude_names": [],
+      "public_keywords": [],
+      "near_over_eok": 0.5,
+      "max_naver_requests": 1000,
+      "card_merge": true,
+      "card_tag": "최저 호가",
+      "unhide_if_matched": []
     }
   }
 }

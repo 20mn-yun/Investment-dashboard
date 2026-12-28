@@ -1010,6 +1010,33 @@ def get_realestate_tracker(complex: str = "") -> dict:
     return out
 
 
+def _scan_min_result(d):
+    """judge_mode min_price 프로필 결과를 MCP 응답 모양으로."""
+    unit = lambda u: {"type": u.get("type_name"), "excl_area": u.get("excl_area"), "dong": u.get("dong"), "floor": u.get("floor_text") or u.get("floor"),
+                      "direction": u.get("direction_ko"), "price": _re_eok(u.get("price")), "tenant": bool(u.get("tenant")),
+                      "tags": [x for x, on in (("저층", u.get("low")), ("확인 필요", u.get("check")), ("구조 확인 필요", u.get("struct_check"))) if on],
+                      "url": u.get("url")}
+    row = lambda r, full=True: {"gu": r.get("gu"), "dong": r.get("dong_name"), "name": r.get("name"), "households": r.get("households"),
+                                "build_year": r.get("build_year"), "approval_date": r.get("approval_date"), "area": f"전용 {r.get('area_label')}㎡",
+                                "min_price": _re_eok(r.get("min_price")), "tenant_min_price": _re_eok(r.get("tenant_min_price")),
+                                "listings_count": r.get("units_total"), "kb_general": _re_eok(r.get("kb_mid")),
+                                "flags": [x for x, on in (("입지 확인 필요", r.get("loc_check")), ("구조 확인 필요", r.get("struct_check")),
+                                                          ("최저 호가 저층", r.get("low_min"))) if on],
+                                "naver_url": r.get("naver_url"), **({"listings": [unit(u) for u in r.get("units") or []]} if full else {})}
+    rnd = d.get("round") or {}
+    return {"ok": True, "profile": d.get("profile"), "title": d.get("title"), "judge_mode": "min_price", "condition": d.get("condition_text"),
+            "card_tag": d.get("card_tag"),
+            "scan": {k: rnd.get(k) for k in ("started_at", "finished_at", "status", "message", "kb_requests", "naver_requests",
+                                             "complexes_done", "complexes_tried")} if rnd else None,
+            "complexes": [row(r) for r in d.get("complexes") or []],
+            "near": [dict(row(r, False), kind=r.get("kind"), kind_text=(d.get("near_text") or {}).get(r.get("kind")), gap=r.get("gap"))
+                     for r in d.get("near") or []],
+            "community_check": [dict(row(r, False), would_match=r.get("verdict") == "ok") for r in d.get("community") or []],
+            "public_suspect": d.get("public_suspect") or [],
+            "not_scanned": d.get("not_scanned") or [],
+            "funnel": d.get("funnel") or {}}
+
+
 @mcp.tool
 def get_realestate_scan(profile: str = "brother") -> dict:
     """프로필 후보 스캔 결과(읽기 전용). 기본은 'brother'(형 후보: 설정한 구의 대단지, 전용 59㎡ 호가 범위 안이면서
@@ -1022,11 +1049,16 @@ def get_realestate_scan(profile: str = "brother") -> dict:
     year_max 에서는 ref_peak_avg(지금까지 쓰던 1~9월 고점 평균가, 보조 포함)와 ref_pct 가 참고로만 붙는다(판정에 안 씀).
     fixed_list: 매주 전부 조회하는 고정 단지 목록(고른 날짜, 단지별 현재 최저 호가·기준가·KB 일반가 참고), vs_last_round: 지난 완료 회차 대비 매물 수 변화
     (매물 번호가 아니라 단지·동·타입·향·호가·층 내용으로 맞춤, relisted 는 층 표기만 다른 같은 매물 = 재등록 추정 건수로 변화에 안 셈).
-    매물의 type 은 네이버 타입(전용면적 소수점까지). 금액은 억 단위 문자열, pct 는 기준가 대비 %(반올림 전 값으로 판정)."""
+    매물의 type 은 네이버 타입(전용면적 소수점까지). 금액은 억 단위 문자열, pct 는 기준가 대비 %(반올림 전 값으로 판정).
+    profile='screen21' 같은 judge_mode 'min_price' 프로필은 기준가 판정 없이 단지·평형별 최저 호가(같은 집 합친 뒤 그 평형 전체 매물, 저층 포함)가
+    범위 안이면 충족: complexes(충족 단지·평형), near(아깝게 제외 '가' 최저가가 하한 미만이지만 범위 안 매물 있음, '나' 상한 초과 0.5억 이내),
+    community_check(구별 연식 미달 구축 — 부대시설 자료가 없어 카드에 안 넣음), public_suspect(이름에 공공택지 키워드), funnel(구별 단지 수)."""
     require_allowed_email()
     d, err = _api("/api/realestate/scan/profile", {"name": profile}, timeout=30)
     if err:
         return err
+    if d.get("judge_mode") == "min_price":
+        return _scan_min_result(d)
     pc = lambda v: None if v is None else round(v, 2)
     tr = lambda t: {"date": t.get("date"), "amount": _re_eok(t.get("amount")), "floor": t.get("floor")} if t else None
     unit = lambda u: {"type": u.get("type_name"), "excl_area": u.get("excl_area"), "dong": u.get("dong"), "floor": u.get("floor_text") or u.get("floor"), "direction": u.get("direction_ko"),
