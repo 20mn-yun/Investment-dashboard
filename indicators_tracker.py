@@ -1,6 +1,8 @@
 """주요 지표 수집 모듈 (대시보드 '주요 지표' 탭 백엔드).
 
-지표 목록은 indicators.json에서 읽는다 (source: kis_investor | yfinance | ecos).
+지표 목록은 indicators.json에서 읽는다 (source: kis_investor | yfinance | ecos | fred | dbnomics | manual).
+manual 중 source_params.auto=ism_prnewswire(ISM 제조업·서비스 PMI)는 ism_pmi.py 가 PR Newswire
+ISM 보도자료에서 자동 수집하고, indicators_manual.json 수기 값은 자동 값이 없는 달만 남는다.
 저장: cache/indicators_history.json — {지표id: {"YYYY-MM-DD": 값 또는 {필드: 값}}}
 파생값(이평·누적)은 저장하지 않는다 (표시 계층에서 계산).
 
@@ -412,13 +414,19 @@ def collect_dbnomics(hist, indicators):
 MANUAL_PATH = os.path.join(BASE_DIR, "indicators_manual.json")
 
 
+def _has_auto(ind):
+    return bool((ind.get("source_params") or {}).get("auto"))
+
+
 def collect_manual(hist, indicators):
     """indicators_manual.json: {지표id: {"YYYY-MM": 값}}. 파일/항목 없으면 경고 후 건너뜀."""
     targets = [i for i in indicators if i["source"] == "manual"]
     if not targets:
         return
     if not os.path.exists(MANUAL_PATH):
-        log(f"경고: 수기 입력 파일 없음 ({MANUAL_PATH}) — {', '.join(i['id'] for i in targets)} 건너뜀")
+        quiet = [i["id"] for i in targets if not _has_auto(i)]
+        if quiet:
+            log(f"경고: 수기 입력 파일 없음 ({MANUAL_PATH}) — {', '.join(quiet)} 건너뜀")
         return
     try:
         with open(MANUAL_PATH, "r", encoding="utf-8") as f:
@@ -429,7 +437,8 @@ def collect_manual(hist, indicators):
     for ind in targets:
         raw = manual.get(ind["id"])
         if not raw:
-            log(f"경고: 수기 입력 항목 없음/비어 있음 — {ind['id']}({ind['name']}) 건너뜀")
+            if not _has_auto(ind):
+                log(f"경고: 수기 입력 항목 없음/비어 있음 — {ind['id']}({ind['name']}) 건너뜀")
             continue
         freq = ind.get("freq", "M")
         data = {}
@@ -441,6 +450,18 @@ def collect_manual(hist, indicators):
             except (ValueError, TypeError) as e:
                 log(f"경고: manual {ind['id']} 항목 무시 {k!r}: {e}")
         _merge_series(hist, ind["id"], data, f"manual {ind['id']}")
+
+
+def collect_ism(hist, indicators):
+    """ISM PMI 증분 수집(ism_pmi.collect). 수기 값 다음에 호출해 자동 값이 있는 달은 자동 값이 이긴다.
+    실패는 로그만 — 다른 지표 수집·저장에 영향 없음."""
+    if not any(_has_auto(i) for i in indicators):
+        return
+    try:
+        import ism_pmi
+        ism_pmi.collect(hist, indicators)
+    except Exception as e:
+        log(f"ISM PMI 수집 실패, 건너뜀: {type(e).__name__}: {e}")
 
 
 # ===== 실행 =====
@@ -463,6 +484,7 @@ def run(mode):
     collect_fred(hist, indicators)
     collect_dbnomics(hist, indicators)
     collect_manual(hist, indicators)
+    collect_ism(hist, indicators)
 
     hist["_meta"] = {"updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "mode": mode}
     save_history(hist)

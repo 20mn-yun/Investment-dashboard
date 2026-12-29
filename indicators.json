@@ -1,5 +1,5 @@
 {
-  "_comment": "주요 지표 탭 수집 대상. source: kis_investor | yfinance | ecos | fred | dbnomics | manual. freq: D/W/M/Q (캐시 키 규약 D·W=YYYY-MM-DD, M=YYYY-MM, Q=YYYY-Qn). transform은 API 계산 단계에서 적용하는 파생(none|qoq_pct|qoq_saar|yoy_pct|diff) — 캐시에는 항상 원지수·수준값만 저장. display.chart_layers: [{type: bar|line, data: raw|transformed|<파생명>, axis: left|right, dot: bool, label: 범례명}] — 규칙: 막대=변환값(성장률·YoY·증감), 도트선=원지표 수준값. display.headline: 헤드라인(큰 숫자) 기준 데이터(raw|transformed) — 미지정 시 첫 bar layer 데이터. 원지표 최신값은 보조 표기. display.reference_lines: [{value, label}] 수평 기준선. 지표 추가·삭제는 이 파일만 수정.",
+  "_comment": "주요 지표 탭 수집 대상. source: kis_investor | yfinance | ecos | fred | dbnomics | manual. freq: D/W/M/Q (캐시 키 규약 D·W=YYYY-MM-DD, M=YYYY-MM, Q=YYYY-Qn). transform은 API 계산 단계에서 적용하는 파생(none|qoq_pct|qoq_saar|yoy_pct|diff) — 캐시에는 항상 원지수·수준값만 저장. display.chart_layers: [{type: bar|line, data: raw|transformed|<파생명>, axis: left|right, dot: bool, label: 범례명}] — 규칙: 막대=변환값(성장률·YoY·증감), 도트선=원지표 수준값. display.headline: 헤드라인(큰 숫자) 기준 데이터(raw|transformed) — 미지정 시 첫 bar layer 데이터. 원지표 최신값은 보조 표기. display.reference_lines: [{value, label}] 수평 기준선. 지표 추가·삭제는 이 파일만 수정. ism_mfg_pmi·ism_svc_pmi 는 source 를 manual 로 두되(연필 버튼·수기 저장·증감폭 표시 유지) source_params.auto=ism_prnewswire 로 PR Newswire ISM 보도자료(목록 제목·발표문 12개월 표)에서 ism_pmi.py 가 자동 수집한다(표 값 > 제목 값, 나중 발표 우선, 수기 값은 자동 값 없는 달만 남음).",
   "indicators": [
     {
       "id": "kospi_foreign_net",
@@ -107,6 +107,54 @@
       "display": {
         "chart": "line",
         "derived": []
+      },
+      "enabled": true
+    },
+    {
+      "id": "ism_mfg_pmi",
+      "name": "미국 ISM 제조업 PMI",
+      "source": "manual",
+      "source_params": {
+        "_note": "PR Newswire ISM 보도자료에서 자동 수집(ism_pmi.py) — 연필 버튼(indicators_manual.json 수기 입력)은 비상용",
+        "auto": "ism_prnewswire",
+        "kind": "manufacturing"
+      },
+      "freq": "M",
+      "transform": "none",
+      "unit": "지수(50=기준)",
+      "display": {
+        "chart": "line",
+        "derived": [],
+        "reference_lines": [
+          {
+            "value": 50,
+            "label": "기준선 50"
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "id": "ism_svc_pmi",
+      "name": "미국 ISM 서비스 PMI",
+      "source": "manual",
+      "source_params": {
+        "_note": "PR Newswire ISM 보도자료에서 자동 수집(ism_pmi.py) — 연필 버튼(indicators_manual.json 수기 입력)은 비상용",
+        "auto": "ism_prnewswire",
+        "kind": "services"
+      },
+      "freq": "M",
+      "transform": "none",
+      "unit": "지수(50=기준)",
+      "display": {
+        "chart": "line",
+        "derived": [],
+        "reference_lines": [
+          {
+            "value": 50,
+            "label": "기준선 50"
+          }
+        ]
       },
       "enabled": true
     },
@@ -412,50 +460,6 @@
       "display": {
         "chart": "line",
         "derived": []
-      },
-      "enabled": true
-    },
-    {
-      "id": "ism_mfg_pmi",
-      "name": "미국 ISM 제조업 PMI",
-      "source": "manual",
-      "source_params": {
-        "_note": "자동 소스 없음 — indicators_manual.json에 YYYY-MM: 값으로 수기 입력"
-      },
-      "freq": "M",
-      "transform": "none",
-      "unit": "지수(50=기준)",
-      "display": {
-        "chart": "line",
-        "derived": [],
-        "reference_lines": [
-          {
-            "value": 50,
-            "label": "기준선 50"
-          }
-        ]
-      },
-      "enabled": true
-    },
-    {
-      "id": "ism_svc_pmi",
-      "name": "미국 ISM 서비스 PMI",
-      "source": "manual",
-      "source_params": {
-        "_note": "자동 소스 없음 — indicators_manual.json에 YYYY-MM: 값으로 수기 입력"
-      },
-      "freq": "M",
-      "transform": "none",
-      "unit": "지수(50=기준)",
-      "display": {
-        "chart": "line",
-        "derived": [],
-        "reference_lines": [
-          {
-            "value": 50,
-            "label": "기준선 50"
-          }
-        ]
       },
       "enabled": true
     }
