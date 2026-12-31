@@ -7,6 +7,12 @@
 휴장일(주말·한투 국내휴장일조회 CTCA0903R 의 opnd_yn=N)에는 API 를 부르지 않고 끝낸다(--today 로 날짜 지정 가능).
 한투 IRP 는 TTTC2208R 대조·총평가 검산에 걸리면 그날 IRP 를 쓰지 않는다.
 예수금이 시트엔 양수인데 API 가 0 이면 그 칸은 보류하고(cache/holdings_sync_state.json), 다음 영업일에도 0 이면 그때 0 을 쓴다.
+
+월말 실현손익 기록: 실행일(서울)의 다음 날이 1일이면(휴장일이어도) 메리츠 연간 누적 실현손익(1월 1일~실행일)을
+'재무상태표(그해)' 탭의 E열 "국장"·"미장" 행(1~10행에서 각각 정확히 하나) F열에만 원 단위 정수로 쓴다.
+1월 말일이면 전년도 1월 1일~12월 31일 값을 '재무상태표(전년도)' 에도 쓴다. 국장은 summary 와 종목별 합계 차이 1원 이하,
+미장은 행별 달러 합계와 summary 달러 차이 1달러 이하일 때만 쓰며, 미장 원화 값은 행별 rlzt_prls_amt 합계를 쓴다.
+시트 값이 0 이 아닌데 API 가 0 이거나 F칸이 수식이면 쓰지 않는다. 실현손익과 보유종목 기록은 서로의 실패에 영향을 주지 않는다.
 """
 import argparse
 import json
@@ -31,6 +37,11 @@ HOLIDAY_CACHE_PATH = os.path.join(_BD, "cache", "kis_holiday.json")
 KST = timezone(timedelta(hours=9))
 EVAL_TOLERANCE = 1000
 DART_CFG_PATH = os.path.join(_BD, "dart_monitor_config.json")
+PL_TAB = "재무상태표({})"
+PL_LABELS = ("국장", "미장")
+PL_MAX_ROW = 10
+PL_USD_TOLERANCE = 1
+PL_KRW_TOLERANCE = 1
 
 COL = {c: i for i, c in enumerate("ABCDEFGHIJKLMN")}
 CODE_RE = re.compile(r"^[0-9A-Za-z]{6}$")
@@ -478,8 +489,7 @@ def apply_changes(ws, changes):
         ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
-def run(apply=False, today=None):
-    today = today or datetime.now(KST).date()
+def run_holdings(apply, today):
     failures, report = {}, {"mode": "apply" if apply else "dry-run", "today": today.isoformat()}
     if today.weekday() >= 5:
         report["skip"] = "휴장일(주말) — 건너뜀"
@@ -547,9 +557,166 @@ def run(apply=False, today=None):
         apply_changes(ws, changes)
         _log(logs + changes)
         _save_json(STATE_PATH, state)
+    return report, changes, inserts, failures, None
+
+
+def is_month_end(day):
+    return (day + timedelta(days=1)).day == 1
+
+
+def realized_targets(today):
+    """(연도, 시작일, 종료일) 목록. 1월 말일이면 전년도 전체도 포함."""
+    out = [(today.year, date(today.year, 1, 1), today)]
+    if today.month == 1:
+        out.append((today.year - 1, date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)))
+    return out
+
+
+def collect_realized(start, end):
+    """국장·미장 값과 검산. 반환 {라벨: {"value": int|None, "error": str|None, "detail": dict}}"""
+    import meritz_api
+    out = {}
+    try:
+        d = meritz_api.get_realized_domestic(start, end)
+        gap = abs(d["summary_prls_amt"] - d["symbols_prls_amt"])
+        err = None if gap <= PL_KRW_TOLERANCE else f"검산 불일치: summary {d['summary_prls_amt']:,} vs 종목별 합계 {d['symbols_prls_amt']:,}"
+        out["국장"] = {"value": None if err else d["summary_prls_amt"], "error": err, "detail": d}
+    except Exception as e:
+        out["국장"] = {"value": None, "error": f"조회 실패: {e}", "detail": None}
+    try:
+        o = meritz_api.get_realized_overseas(start, end)
+        usd = o["summary_frcr_rlzt_prls_amt"]
+        if usd is None:
+            err = "검산 불가: summary 달러 값 없음"
+        elif abs(o["frcr_rlzt_ernn_amt"] - usd) > PL_USD_TOLERANCE:
+            err = f"검산 불일치: 달러 행 합계 {o['frcr_rlzt_ernn_amt']:,} vs summary {usd:,}"
+        else:
+            err = None
+        out["미장"] = {"value": None if err else o["rlzt_prls_amt"], "error": err, "detail": o}
+    except Exception as e:
+        out["미장"] = {"value": None, "error": f"조회 실패: {e}", "detail": None}
+    return out
+
+
+def open_pl_sheet(year):
+    import gspread
+    if not SPREADSHEET_ID:
+        raise SyncFail("HOLDINGS_SHEET_ID 환경변수가 없습니다")
+    gc = gspread.service_account(filename=KEY_PATH)
+    try:
+        return gc.open_by_key(SPREADSHEET_ID).worksheet(PL_TAB.format(year))
+    except gspread.WorksheetNotFound:
+        raise SyncFail(f"'{PL_TAB.format(year)}' 탭이 없음") from None
+
+
+def locate_pl(vals, forms):
+    """E열 "국장"·"미장" 행(1~10행). 반환 ({라벨: 행}, {라벨: 오류})"""
+    rows, errs = {}, {}
+    for label in PL_LABELS:
+        hits = [r for r in range(1, PL_MAX_ROW + 1) if _s(_cell(vals, r, "E")) == label]
+        if len(hits) != 1:
+            errs[label] = f"E1:E{PL_MAX_ROW} 에서 '{label}' 행 {len(hits)}개"
+        elif _s(_cell(forms, hits[0], "F")).startswith("="):
+            errs[label] = f"F{hits[0]} 가 수식"
+        else:
+            rows[label] = hits[0]
+    return rows, errs
+
+
+def plan_realized(year, vals, forms, values, failures):
+    """쓸 칸 목록. 실패는 failures 에 '실현손익 라벨(연도)' 키로 넣는다."""
+    tab = PL_TAB.format(year)
+    rows, errs = locate_pl(vals, forms)
+    changes = []
+    for label in PL_LABELS:
+        key = f"실현손익 {label}({year})"
+        v = values.get(label) or {}
+        if v.get("error"):
+            failures[key] = v["error"]
+            continue
+        if label in errs:
+            failures[key] = f"{tab} 쓸 칸 못 찾음: {errs[label]}"
+            continue
+        if v.get("value") is None:
+            failures[key] = "값 없음"
+            continue
+        r = rows[label]
+        before = _cell(vals, r, "F")
+        bnum = _num(before)
+        new = int(v["value"])
+        if (bnum or 0) != 0 and new == 0:
+            failures[key] = f"시트 값 {before} 인데 API 0 — 쓰지 않음"
+            continue
+        if bnum is not None and round(bnum) == new and _s(before) != "":
+            continue
+        changes.append({"section": "실현손익", "item": f"{year} {label}", "cell": f"F{r}", "tab": tab, "before": before, "after": new, "kind": "realized"})
+    return changes
+
+
+def run_realized(apply, today, failures):
+    """월말 실현손익 기록. 반환 report dict."""
+    rep = {"targets": [], "changes": []}
+    for year, start, end in realized_targets(today):
+        values = collect_realized(start, end)
+        t = {"year": year, "period": f"{start.isoformat()}~{end.isoformat()}",
+             "api": {k: {"value": v["value"], "error": v["error"], "detail": v["detail"]} for k, v in values.items()}}
+        rep["targets"].append(t)
+        try:
+            ws = open_pl_sheet(year)
+            vals = ws.get(f"A1:N{PL_MAX_ROW}", value_render_option="UNFORMATTED_VALUE")
+            forms = ws.get(f"A1:N{PL_MAX_ROW}", value_render_option="FORMULA")
+        except Exception as e:
+            failures[f"실현손익({year})"] = f"시트 읽기 실패: {type(e).__name__} {str(e)[:120]}"
+            continue
+        changes = plan_realized(year, vals, forms, values, failures)
+        if apply and changes:
+            try:
+                ws.batch_update([{"range": c["cell"], "values": [[c["after"]]]} for c in changes], value_input_option="RAW")
+                _log(changes)
+            except Exception as e:
+                failures[f"실현손익({year})"] = f"시트 쓰기 실패: {type(e).__name__} {str(e)[:120]}"
+                continue
+        rep["changes"] += changes
+    return rep
+
+
+def run(apply=False, today=None):
+    today = today or datetime.now(KST).date()
+    month_end = is_month_end(today)
+    try:
+        report, changes, inserts, failures, _ = run_holdings(apply, today)
+    except Exception as e:
+        report, changes, inserts = {"mode": "apply" if apply else "dry-run", "today": today.isoformat()}, [], []
+        failures = {"보유종목": f"처리 중 오류: {type(e).__name__} {str(e)[:150]}"}
+    report["month_end"] = month_end
+    if month_end:
+        try:
+            report["realized"] = run_realized(apply, today, failures)
+        except Exception as e:
+            failures["실현손익"] = f"처리 중 오류: {type(e).__name__} {str(e)[:150]}"
     if failures and apply:
         tg_send(alert_text(failures))
     return report, changes, inserts, failures, alert_text(failures) if failures else None
+
+
+def print_realized(report):
+    rz = report.get("realized")
+    if not report.get("month_end"):
+        print("월말 실현손익: 말일 아님 — 조회·시트 접근 없음")
+        return
+    if not rz:
+        print("월말 실현손익: 처리 못 함 (실패 내역 참고)")
+        return
+    print("\n월말 실현손익:")
+    for t in rz["targets"]:
+        print(f"  {PL_TAB.format(t['year'])} 기간 {t['period']}")
+        for label, v in t["api"].items():
+            print(f"    {label}: 값 {v['value']}  오류 {v['error']}  상세 {json.dumps(v['detail'], ensure_ascii=False)}")
+    print("  탭 | 항목 | 칸 | 현재값 → 새값")
+    for c in rz["changes"]:
+        print(f"  {c['tab']} | {c['item']} | {c['cell']} | {c['before']} → {c['after']}")
+    if not rz["changes"]:
+        print("  (변경 없음)")
 
 
 def main():
@@ -567,7 +734,17 @@ def main():
     report, changes, inserts, failures, alert = run(apply, today)
     if report.get("skip"):
         print(f"{report['today']} {report['skip']} (모드: {report['mode']})")
-        sys.exit(0)
+        if not report.get("month_end"):
+            sys.exit(0)
+        print_realized(report)
+        print("\n실패 내역:")
+        for k, v in failures.items():
+            print(f"  {k}: {v}")
+        if not failures:
+            print("  (없음)")
+        if alert and not apply:
+            print("\n(시험 모드: 아래 알림은 발송하지 않음)\n" + alert)
+        sys.exit(1 if failures else 0)
     print(f"모드: {report['mode']}  기준일: {report['today']}  {report.get('holiday', '')}  ({round(time.time() - t0, 1)}s)")
     if report.get("irp_cano"):
         print(f"한투 IRP 계좌: {report['irp_cano']}")
@@ -587,6 +764,7 @@ def main():
         print(f"  {i['section']} | {i['item']} {i['name']} | 수량 {i['qty']} | 평균단가 {i['avg']}" + (f" | {i['exch']}" if i.get("exch") else ""))
     if not inserts:
         print("  (없음)")
+    print_realized(report)
     print("\n실패 내역:")
     for k, v in failures.items():
         print(f"  {k}: {v}")
