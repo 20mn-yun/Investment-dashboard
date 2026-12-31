@@ -1569,6 +1569,9 @@
         #tab-rtrack tr.rt-detail > td { background: var(--bg-card); text-align: left; padding: 0; white-space: normal; }
         #tab-rtrack .rt-detail-in { position: sticky; left: 0; max-width: calc(100vw - 48px); padding: 10px 12px 14px; }
         #tab-rtrack .rt-sub { font-weight: bold; font-size: var(--fs-md); margin: 12px 0 6px; color: var(--text); }
+        #tab-rtrack .rt-detail-top { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+        #tab-rtrack .rt-detail-top .rt-sub { flex: 1 1 auto; min-width: 0; }
+        #tab-rtrack .rt-detail-top .rt-del-box { margin: 8px 0 0 auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
         #tab-rtrack .rt-sub:first-child { margin-top: 0; }
         #tab-rtrack .rt-mini-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
         #tab-rtrack table.rt-mini { border-collapse: collapse; font-size: var(--fs-sm); }
@@ -3824,7 +3827,9 @@
             : '<div class="rt-msg">(매물 없음 — 아직 수집 전이거나 매물이 없습니다)</div>';
         const at = r.detail.avg_trades || {};
         return `<tr class="rt-detail"><td colspan="25"><div class="rt-detail-in">` +
-            `<div class="rt-sub">${mvEsc(r.name)} ${mvEsc(r.area_name)} — 현재 매물 ${ls.length}건 (가격순)</div>${lt}` +
+            `<div class="rt-detail-top"><div class="rt-sub">${mvEsc(r.name)} ${mvEsc(r.area_name)} — 현재 매물 ${ls.length}건 (가격순)</div>` +
+            `<div class="rt-del-box"><span class="rt-msg rt-del-msg" data-key="${mvEsc(r.key)}"></span>` +
+            `<button class="rt-btn danger rt-del" data-key="${mvEsc(r.key)}" onclick="event.stopPropagation(); rtDeleteFromTable(this.dataset.key)">추적에서 삭제</button></div></div>${lt}` +
             `<div class="rt-sub">최근 실거래 10건</div>${rtTradeTable(r.detail.recent_trades)}` +
             `<div class="rt-sub">${mvEsc((rtData.labels || {}).period || '')} 고점 평균가에 들어간 거래</div>${rtTradeTable(at.period)}` +
             `<details class="rt-more"><summary>역사적 고점 평균가에 들어간 거래 (${(at.all_time || []).length}건)</summary>${rtTradeTable(at.all_time)}</details>` +
@@ -3934,7 +3939,7 @@
                     rtFilterFields(c.filters) +
                     `<div class="rt-actions"><button class="rt-btn" onclick="rtSave(${i})">저장</button>` +
                     `<button class="rt-btn" onclick="rtCollect(${i})"${m.left <= 0 || m.running || m.busy ? ' disabled' : ''}>지금 수집 (남은 ${m.left}회)</button>` +
-                    `<button class="rt-btn danger" onclick="rtDelete(${i})">삭제</button><span class="rt-msg" id="rt-mg-msg-${i}"></span></div></div>`;
+                    `<button class="rt-btn danger" data-key="${mvEsc(c.key)}" onclick="rtDeleteFromManage(this.dataset.key)">삭제</button><span class="rt-msg" id="rt-mg-msg-${i}"></span></div></div>`;
             }).join('');
     }
     function rtCardMsg(i, text, err) { const m = document.getElementById('rt-mg-msg-' + i); if (m) { m.textContent = text; m.className = 'rt-msg' + (err ? ' err' : ''); } }
@@ -3953,11 +3958,28 @@
         try { await rtApi('PATCH', '/api/realestate/complexes/' + encodeURIComponent(c.key), body); await rtLoad(); }
         catch (e) { rtCardMsg(i, '저장 실패: ' + e.message, true); }
     }
-    async function rtDelete(i) {
-        const c = rtData.complexes[i];
-        if (!confirm(`${c.name}을(를) 추적 목록에서 뺄까요? (저장된 실거래와 매물 기록은 남습니다)`)) return;
-        try { await rtApi('DELETE', '/api/realestate/complexes/' + encodeURIComponent(c.key)); await rtLoad(); }
-        catch (e) { rtCardMsg(i, '삭제 실패: ' + e.message, true); }
+    const RT_DEL_NOTE = '이 단지의 모든 평형이 추적과 알림에서 빠집니다. 지정가, 필터, 국토부 단지명 설정도 지워집니다. 저장된 실거래와 매물 기록은 남습니다.';
+    async function rtDeleteKey(key, say) {
+        const c = ((rtData && rtData.complexes) || []).find(x => x.key === key);
+        if (!c) { say('이미 추적 목록에 없는 단지입니다', true); return; }
+        if (!confirm(`${c.name}\n\n${RT_DEL_NOTE}`)) return;
+        say('삭제하는 중...');
+        try {
+            await rtApi('DELETE', '/api/realestate/complexes/' + encodeURIComponent(key));
+            Object.keys(rtOpenRows).forEach(id => { if (id.startsWith(key + '|')) delete rtOpenRows[id]; });
+            await rtLoad();
+        } catch (e) { say('삭제 실패: ' + e.message, true); }
+    }
+    function rtDeleteFromTable(key) {
+        rtDeleteKey(key, (text, err) => document.querySelectorAll('#rt-body .rt-del-msg').forEach(m => {
+            if (m.dataset.key === key) { m.textContent = text; m.className = 'rt-msg rt-del-msg' + (err ? ' err' : ''); }
+        }));
+    }
+    function rtDeleteFromManage(key) {
+        rtDeleteKey(key, (text, err) => {
+            const i = ((rtData && rtData.complexes) || []).findIndex(x => x.key === key);
+            if (i >= 0) rtCardMsg(i, text, err);
+        });
     }
     async function rtCollect(i) {
         const c = rtData.complexes[i];
