@@ -51,7 +51,9 @@ REQ_JITTER = 1.0
 LAUNCH_WAITS = (0, 120, 300)
 FAIL_ALERT_HOURS = 6
 BLOCK_STATUSES = (403, 429)
-LEVEL_ICON = {1: "🟡", 2: "🔴"}
+LEVEL_ICON = {1: "🟡", 2: "🔴", 3: "🟣"}
+LEVEL_PCT = {1: 10, 2: 15, 3: 20}
+DEFAULT_ALERT_MIN_DISCOUNT = 0.15
 DESIGNATED_ICON = "🚨"
 DIR_KO = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향",
           "SE": "남동향", "SW": "남서향", "NE": "북동향", "NW": "북서향"}
@@ -462,16 +464,31 @@ def basis_prices(barea):
     return avg, (p.get("max") or {}).get("amount")
 
 
+def level_of(price, discounts):
+    """3 = -20% 이하, 2 = -15% 이하, 1 = -10% 이하, 0 = 그 밖. 요약에 없는 단계는 판정하지 않는다(반올림 전 값 비교)."""
+    d = discounts or {}
+    for lvl in (3, 2, 1):
+        v = d.get(str(LEVEL_PCT[lvl]))
+        if v is not None and price <= v:
+            return lvl
+    return 0
+
+
 def grade(price, barea):
     t = (barea or {}).get("target") or {}
     if not t.get("amount"):
         return 0, None
-    d = t.get("discounts") or {}
-    if d.get("15") is not None and price <= d["15"]:
-        return 2, t
-    if d.get("10") is not None and price <= d["10"]:
-        return 1, t
-    return 0, t
+    return level_of(price, t.get("discounts")), t
+
+
+def min_alert_level(cfg):
+    """설정 alert_min_discount(기본 0.15) 이상 할인된 등급부터 알림. 0.15 → 2(🔴), 0.20 → 3(🟣)."""
+    v = (cfg or {}).get("alert_min_discount", DEFAULT_ALERT_MIN_DISCOUNT)
+    try:
+        pct = round(float(v) * 100, 6)
+    except (TypeError, ValueError):
+        pct = DEFAULT_ALERT_MIN_DISCOUNT * 100
+    return next((lvl for lvl in (1, 2, 3) if LEVEL_PCT[lvl] >= pct), 4)
 
 
 def _pct(price, base):
@@ -592,19 +609,20 @@ def connect():
 
 
 def _existing_units(con, complex_key):
-    rows = con.execute("SELECT unit_id, article_nos, price, alert_level, active, price_history FROM listings WHERE complex_key=?",
+    rows = con.execute("SELECT unit_id, article_nos, price, alert_level, active, price_history, alert_price FROM listings WHERE complex_key=?",
                        (complex_key,)).fetchall()
     by_article = {}
     units = {}
-    for uid, nos, price, lvl, active, hist in rows:
-        units[uid] = {"price": price, "alert_level": lvl, "active": active, "history": json.loads(hist)}
+    for uid, nos, price, lvl, active, hist, aprice in rows:
+        units[uid] = {"price": price, "alert_level": lvl, "active": active, "history": json.loads(hist), "alert_price": aprice}
         for n in json.loads(nos):
             by_article[n] = uid
     return units, by_article
 
 
-def judge(cx, groups, units, by_article, baseline):
-    """묶음마다 기존 집과 맞추고 등급·알림 여부를 정한다. DB 는 건드리지 않는다."""
+def judge(cx, groups, units, by_article, baseline, min_level=2):
+    """묶음마다 기존 집과 맞추고 등급·알림 여부를 정한다. DB 는 건드리지 않는다.
+    알림은 min_level(기본 2 = 🔴) 이상 등급이 새로 등록·가격 인하로 지난 알림 등급보다 높아질 때만."""
     out, claimed = [], set()
     for g in sorted(groups, key=lambda x: -x["realtor_count"]):
         area = area_of(cx, g["excl_area"])
@@ -617,8 +635,9 @@ def judge(cx, groups, units, by_article, baseline):
         level, target = grade(g["price"], barea) if area else (0, None)
         ok_filter = passes_filters(cx, g)
         prev_level = old["alert_level"] if old else 0
-        notify = bool(area and ok_filter and level > 0 and kind in ("new", "price_down") and level > prev_level)
-        if old and old["active"] == 0 and kind == "same" and level > prev_level and area and ok_filter:
+        notify = bool(area and ok_filter and level >= min_level and kind in ("new", "price_down") and level > prev_level)
+        if (old and old["active"] == 0 and kind == "same" and level >= min_level and level > prev_level and area and ok_filter
+                and not (prev_level >= min_level and old.get("alert_price") == g["price"])):
             notify = True
         new_id = f"naver-{g['rep_article_no']}"
         if not uid and (new_id in claimed or new_id in units):
@@ -724,9 +743,11 @@ def designated_candidates(con, cx, units, baseline):
     return sorted(out, key=lambda x: (str(x["area"]["label"]), x["price"]))
 
 
-def designated_text(cx, g, period_label, test=False):
+def designated_text(cx, g, period_label, test=False, min_level=2):
     avg, _ = basis_prices(g.get("barea"))
-    head = f"{DESIGNATED_ICON} {'[테스트] ' if test else ''}[부동산] 지정가 이하 매물 — {cx['name']} 전용 {g['area']['label']}㎡"
+    lvl = grade(g["price"], g.get("barea"))[0] if g.get("barea") else 0
+    badge = f" · {LEVEL_ICON[lvl]} -{LEVEL_PCT[lvl]}% 이하" if lvl >= min_level else ""
+    head = f"{DESIGNATED_ICON} {'[테스트] ' if test else ''}[부동산] 지정가 이하 매물{badge} — {cx['name']} 전용 {g['area']['label']}㎡"
     fl = floor_label(g)
     where = " · ".join(x for x in (f"{g['dong']}동" if g.get("dong") else "", fl,
                                      DIR_KO.get(g.get("direction") or "", g.get("direction") or "")) if x)
@@ -753,11 +774,12 @@ def designated_text(cx, g, period_label, test=False):
     return "\n".join(lines)
 
 
-def send_designated(con, cx, cands, period_label, now, mode, dry=False):
-    """🚨 알림을 보내고, 발송에 성공한 것만 이력에 남긴다. 보낸 매물의 unit_id·가격 목록을 돌려준다."""
+def send_designated(con, cx, cands, period_label, now, mode, dry=False, min_level=2):
+    """🚨 알림을 보내고, 발송에 성공한 것만 이력에 남긴다. 보낸 매물의 unit_id·가격 목록을 돌려준다.
+    하락률과 상관없이 보낸다. 🔴·🟣에도 해당하면 본문 머리에 그 등급을 적는다."""
     sent = []
     for g in cands:
-        text = designated_text(cx, g, period_label)
+        text = designated_text(cx, g, period_label, min_level=min_level)
         if dry:
             print("   --- (dry-run) 보낼 🚨 알림\n   " + text.replace("\n", "\n   "))
             continue
@@ -839,6 +861,7 @@ def run(dry=False, only=None, targets=False):
     baseline = _read_json(BASELINE_PATH, None)
     period_label = (cfg.get("baselines", {}).get("period") or {}).get("label", "기준 기간")
     mode = "targets" if targets else "full"
+    min_level = min_alert_level(cfg)
     state = _state()
     today = datetime.now().date().isoformat()
     complexes = [c for c in cfg.get("complexes", []) if c.get("naver_complex_no") and (not only or str(only) in (c["naver_complex_no"], c.get("key")))]
@@ -890,13 +913,13 @@ def run(dry=False, only=None, targets=False):
                     cands = designated_candidates(con, cx, picked, baseline)
                     results[cx["key"]] = {"cx": cx, "judged": picked, "first": False, "to_alert": [], "designated": cands, "mode_targets": True,
                                           "naver_groups": len(raw), "requests": fl.requests - r0, "seconds": round(time.time() - c0, 1)}
-                    sent = [] if dry else send_designated(con, cx, cands, period_label, now, mode)
+                    sent = [] if dry else send_designated(con, cx, cands, period_label, now, mode, min_level=min_level)
                     if not dry:
                         _log_run(con, now, cx["key"], "ok", mode, len(picked), results[cx["key"]]["requests"], results[cx["key"]]["seconds"],
                                  f"designated={len(cands)} sent={len(sent)}")
                     continue
                 first = not state["initialized"].get(cx["key"]) and not units
-                judged = judge(cx, groups, units, by_article, baseline)
+                judged = judge(cx, groups, units, by_article, baseline, min_level)
                 cands = designated_candidates(con, cx, judged, baseline)
                 results[cx["key"]] = {"cx": cx, "judged": judged, "first": first, "to_alert": [j for j in judged if j["notify"]],
                                       "designated": cands, "naver_groups": len(raw),
@@ -907,12 +930,12 @@ def run(dry=False, only=None, targets=False):
                                                       and not any(j["unit_id"] == c["unit_id"] and j["price"] == c["price"] for c in cands)]
                     continue
                 gone = save(con, cx, judged, now)
-                sent = set(send_designated(con, cx, cands, period_label, now, mode))
+                sent = set(send_designated(con, cx, cands, period_label, now, mode, min_level=min_level))
                 recs = designated_records(con, cx["key"])
                 to_alert = [j for j in judged if j["notify"] and (j["unit_id"], j["price"]) not in sent and not already_designated(j, recs)]
                 held = sum(1 for j in judged if j["notify"]) - len(to_alert)
                 if held:
-                    print(f"  {DESIGNATED_ICON} 로 알린 같은 가격 매물 {held}건은 🟡🔴 알림에서 뺌", flush=True)
+                    print(f"  {DESIGNATED_ICON} 로 알린 같은 가격 매물 {held}건은 🔴🟣 알림에서 뺌", flush=True)
                 results[cx["key"]]["to_alert"] = to_alert
                 if first:
                     if to_alert:
@@ -997,7 +1020,9 @@ def print_results(results, period_label):
             print(f"\n  ▶ 전용 {a['label']}㎡: 세 낀 {s['count_tenant']}건 최저 {eok(s['min_tenant']) or '-'} / 일반 {s['count_normal']}건 "
                   f"최저 {eok(s['min_normal']) or '-'} / 전체 최저 {eok(s['min_all']) or '-'}")
             if t.get("amount"):
-                print(f"    기준: {period_label} 고점 평균가 {eok(avg)} (🟡 ≤ {eok(t['discounts']['10'])}, 🔴 ≤ {eok(t['discounts']['15'])}) · 최고가 {eok(mx)}")
+                marks = ", ".join(f"{LEVEL_ICON[lv]} ≤ {eok(t['discounts'][str(LEVEL_PCT[lv])])}" for lv in (1, 2, 3)
+                                  if (t.get("discounts") or {}).get(str(LEVEL_PCT[lv])) is not None)
+                print(f"    기준: {period_label} 고점 평균가 {eok(avg)} ({marks}) · 최고가 {eok(mx)}")
             else:
                 print("    기준 없음 — 등급을 매기지 않음")
             for j in sorted([x for x in j_all if x["area"] and x["area"]["label"] == a["label"]], key=lambda x: x["price"]):

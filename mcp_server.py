@@ -921,10 +921,18 @@ def _re_eok(v):
 _RE_DIR = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향"}
 
 
+_RE_GRADE = {3: "🟣", 2: "🔴", 1: "🟡"}
+
+
+def _re_drop_key(x):
+    p = x.get("pct_vs_avg")
+    return (p is None, p if p is not None else 0)
+
+
 def _re_listing(x):
     return {"dong": x.get("dong"), "floor": x.get("floor") if x.get("floor") is not None else x.get("floor_text"), "total_floor": x.get("total_floor"),
             "direction": _RE_DIR.get(x.get("direction"), x.get("direction")), "price": _re_eok(x.get("price")), "price_max": _re_eok(x.get("price_max")) if x.get("price_max") != x.get("price") else None,
-            "pct_vs_avg": x.get("pct_avg"), "pct_vs_max": x.get("pct_max"), "grade": {2: "🔴", 1: "🟡"}.get(x.get("level"), ""),
+            "pct_vs_avg": x.get("pct_avg"), "pct_vs_max": x.get("pct_max"), "grade": _RE_GRADE.get(x.get("level"), ""),
             "kind": "세 낀" if x.get("tenant") else "일반", "check_needed": bool(x.get("check")), "low_floor": bool(x.get("low")),
             "first_listed": x.get("exposure_date"), "realtors": x.get("realtor_count"), "filtered_out": not x.get("passes_filters", True),
             "link": x.get("link")}
@@ -933,7 +941,7 @@ def _re_listing(x):
 def _re_min(m):
     if not m:
         return None
-    return {"price": _re_eok(m.get("price")), "grade": {2: "🔴", 1: "🟡"}.get(m.get("level"), ""), "low_floor": bool(m.get("low")),
+    return {"price": _re_eok(m.get("price")), "grade": _RE_GRADE.get(m.get("level"), ""), "low_floor": bool(m.get("low")),
             "check_needed": bool(m.get("check")), "count_at_min": m.get("count_at_min")}
 
 
@@ -946,8 +954,9 @@ def _re_trade(t):
 
 @mcp.tool
 def get_realestate_tracker(complex: str = "") -> dict:
-    """부동산 매물 추적(읽기 전용). 단지·평형별 기준가(2026년 1~9월 고점 평균가와 -10%·-15%, 참고값: 2026년 최고가·역사적·21~22년 전고점),
-    세 낀/일반 매물 최저가와 등급(🟡 -10% 이하·🔴 -15% 이하), 등급에 걸린 매물 목록, 실거래·매물 갱신 시각.
+    """부동산 매물 추적(읽기 전용). 단지·평형별 기준가(2026년 1~9월 고점 평균가와 -10%·-15%·-20%, 참고값: 2026년 최고가·역사적·21~22년 전고점),
+    세 낀/일반 매물 최저가와 등급(🟡 -10% 이하·🔴 -15% 이하·🟣 -20% 이하, 텔레그램 알림은 🔴·🟣와 지정가 🚨만), 등급에 걸린 매물 목록,
+    실거래·매물 갱신 시각. 단지 순서는 대시보드 표와 같다(구·법정동 묶음).
     KB시세(일반가·하한·상한, 대표 타입=시세가 있는 타입 중 세대수 최다, 시세기준일)도 준다.
     complex(단지명 일부 또는 네이버 단지 번호)를 주면 그 단지의 현재 매물 전체(가격순)도 준다. 금액은 억 단위 문자열."""
     require_allowed_email()
@@ -973,10 +982,12 @@ def get_realestate_tracker(complex: str = "") -> dict:
                    "type": kb.get("type"), "households": kb.get("households"), "price_date": kb.get("price_date"),
                    "base_date": kb.get("base_date")} if kb else None,
             "basis": {"status": b["status"], "note": b.get("note"), "reason": b.get("reason"), "peak_avg": _re_eok(b.get("avg")),
-                      "trades": b.get("count"), "window_days": b.get("window_days"), "minus10": _re_eok(b.get("d10")), "minus15": _re_eok(b.get("d15"))},
+                      "trades": b.get("count"), "window_days": b.get("window_days"), "minus10": _re_eok(b.get("d10")), "minus15": _re_eok(b.get("d15")),
+                      "minus20": _re_eok(b.get("d20"))},
             "reference": {
                 "period_max": {"amount": _re_eok(pm.get("amount")), "date": pm.get("date"), "registered": _re_trade(pm)["registered"] if pm else None,
-                               "minus10": _re_eok(pm.get("d10")), "minus15": _re_eok(pm.get("d15")), "pct_now_vs_max": pm.get("pct")} if pm else None,
+                               "minus10": _re_eok(pm.get("d10")), "minus15": _re_eok(pm.get("d15")), "minus20": _re_eok(pm.get("d20")),
+                               "pct_now_vs_max": pm.get("pct")} if pm else None,
                 "all_time": {"max": _re_trade(at.get("max")), "peak_avg": _re_eok((at.get("avg") or {}).get("avg")), "trades": (at.get("avg") or {}).get("count")},
                 "prev_peak": {"max": _re_trade(pp.get("max")), "pct_now_vs_max": pp.get("pct"), "peak_avg": _re_eok((pp.get("avg") or {}).get("avg")),
                               "trades": (pp.get("avg") or {}).get("count"), "pct_now_vs_avg": pp.get("pct_avg")},
@@ -984,7 +995,7 @@ def get_realestate_tracker(complex: str = "") -> dict:
             "now": {"min_tenant": _re_min(l.get("min_tenant")), "min_normal": _re_min(l.get("min_normal")), "pct_min_vs_avg": l.get("pct_avg"),
                     "count_tenant": l.get("count_tenant"), "count_normal": l.get("count_normal"), "count_check_needed": l.get("count_check"),
                     "count_filtered_out": l.get("count_filtered")},
-            "graded_listings": [_re_listing(x) for x in ls if x.get("level") in (1, 2) and x.get("passes_filters", True)],
+            "graded_listings": [_re_listing(x) for x in ls if x.get("level") in (1, 2, 3) and x.get("passes_filters", True)],
             "recent_trade": _re_trade(r.get("recent")),
             "trades_updated_at": r.get("trades_fetched_at"), "listings_updated_at": r.get("listings_collected_at"),
         }
@@ -1004,9 +1015,10 @@ def get_realestate_tracker(complex: str = "") -> dict:
         lst = "listings" if longest and longest.get("listings") else "graded_listings"
         if not longest or len(longest[lst]) <= 1:
             break
-        longest[lst] = longest[lst][:len(longest[lst]) // 2]
+        kept = sorted(longest[lst], key=_re_drop_key)[:len(longest[lst]) // 2]
+        longest[lst] = kept
         longest[f"{lst}_truncated"] = True
-        out["truncated_note"] = f"응답 {RESP_MAX // 1000}KB 상한 때문에 매물 목록을 가격 낮은 순으로 줄였음"
+        out["truncated_note"] = f"응답 {RESP_MAX // 1000}KB 상한 때문에 매물 목록을 줄였음 — 기준가(고점 평균가) 대비 하락률이 큰 순으로 남김"
     return out
 
 

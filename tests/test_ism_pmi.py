@@ -9,7 +9,10 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import ism_pmi as I
+try:
+    import ism_pmi as I
+except ImportError as e:
+    raise unittest.SkipTest(f"대시보드 파이썬에서만(ism_pmi 의존 모듈 없음: {e.name})")
 
 R = "\u00ae"
 T_MFG_NEW = f"Manufacturing PMI{R} at 55.4%; November 2026 ISM{R} Manufacturing PMI{R} Report"

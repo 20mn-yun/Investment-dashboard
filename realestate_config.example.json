@@ -4,7 +4,12 @@
     "period": {"label": "2026년(1~9월)", "from": "2026-01", "to": "2026-09"},
     "prev_peak": {"label": "21~22년 전고점", "from": "2021-01", "to": "2022-06"}
   },
-  "discounts": [0.10, 0.15],
+  "discounts": [0.10, 0.15, 0.20],
+  "alert_min_discount": 0.15,
+  "complex_order": {
+    "_comment": "매물 추적 표·단지 관리·시트·MCP 의 단지 순서(선택). groups 에 {\"name\": 묶음 이름, \"match\": [{\"lawd_cd\": 구 코드, \"umd_cd\": 법정동 코드 또는 \"dong\": 주소의 동 이름}]} 를 원하는 순서로. 묶음 안은 match 규칙 순서 → 추가한 순서, 어디에도 안 맞는 단지는 기타(같은 구끼리, 구 순서는 먼저 추가된 단지 기준). 비어 있으면 설정의 단지 순서 그대로.",
+    "groups": []
+  },
   "peak_window_days": 30,
   "peak_window_fallback_days": 60,
   "peak_window_min_trades": 3,

@@ -115,7 +115,7 @@ class Base(unittest.TestCase):
         return [t for t in self.sent if t.startswith(icon)]
 
     def yr(self):
-        return [t for t in self.sent if t.startswith("[부동산]") and ("🟡" in t or "🔴" in t)]
+        return [t for t in self.sent if t.startswith("[부동산]") and ("🟡" in t or "🔴" in t or "🟣" in t)]
 
     def run_targets(self):
         self.sent.clear()
@@ -268,7 +268,7 @@ class PartialRunTest(Base):
     def test_evening_yellow_red_alerts_survive_partial_runs(self):
         self.seed()
         FakeFinLand.data["1001"] = [item(12, "102", 8, "SS", 260000), item(15, "105", 10, "SS", 222000),
-                                    item(16, "106", 11, "WW", 198000)]
+                                    item(16, "106", 11, "WW", 198000), item(19, "109", 9, "SS", 210000)]
         self.run_targets()
         self.assertEqual(len(self.alerts()), 1)
         self.assertEqual(self.yr(), [])
@@ -276,8 +276,9 @@ class PartialRunTest(Base):
         self.assertEqual(self.alerts(), [])
         yr = self.yr()
         self.assertEqual(len(yr), 1)
-        self.assertIn("🟡", yr[0])
-        self.assertIn("22.2억", yr[0])
+        self.assertIn("🔴", yr[0])
+        self.assertIn("21.0억", yr[0])
+        self.assertFalse(any("22.2억" in t for t in self.sent))
 
     def test_evening_designated_suppresses_same_price_yellow_red(self):
         self.seed()

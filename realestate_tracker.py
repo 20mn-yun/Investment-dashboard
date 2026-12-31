@@ -651,11 +651,50 @@ def _level(price, target):
     if not target or target.get("status") == "none" or not target.get("amount"):
         return None
     d = target.get("discounts") or {}
-    if d.get("15") is not None and price <= d["15"]:
-        return 2
-    if d.get("10") is not None and price <= d["10"]:
-        return 1
+    for lvl, pct in ((3, "20"), (2, "15"), (1, "10")):
+        if d.get(pct) is not None and price <= d[pct]:
+            return lvl
     return 0
+
+
+def _addr_dong(address):
+    for w in str(address or "").split():
+        if re.fullmatch(r"\S+(동|가)", w) and not w.endswith("구"):
+            return w
+    return ""
+
+
+def _order_match(rule, cx):
+    if str(rule.get("lawd_cd") or "") != str(cx.get("lawd_cd") or ""):
+        return False
+    if rule.get("umd_cd") and cx.get("umd_cd"):
+        return str(rule["umd_cd"]) == str(cx["umd_cd"])
+    if rule.get("dong"):
+        return rule["dong"] == _addr_dong(cx.get("address"))
+    return not rule.get("umd_cd")
+
+
+def ordered_complexes(cfg):
+    """설정 complex_order.groups 순서로 묶은 단지 목록. 묶음 안은 규칙 순서 → 추가한 순서, 기타는 같은 구끼리
+    (구 순서는 그 구에서 먼저 추가된 단지 기준). 규칙이 없으면 설정 순서 그대로. 설정 파일은 바꾸지 않는다."""
+    cxs = list(cfg.get("complexes") or [])
+    groups = ((cfg.get("complex_order") or {}).get("groups")) or []
+    if not groups:
+        return cxs
+    keyed = []
+    for i, cx in enumerate(cxs):
+        hit = next(((gi, ri) for gi, g in enumerate(groups) for ri, r in enumerate(g.get("match") or []) if _order_match(r, cx)), None)
+        keyed.append((hit, i, cx))
+    gu_rank = {}
+    for hit, i, cx in keyed:
+        if hit is None:
+            gu_rank.setdefault(str(cx.get("lawd_cd") or ""), i)
+    def sort_key(t):
+        hit, i, cx = t
+        if hit is not None:
+            return (hit[0], 0, hit[1], i)
+        return (len(groups), gu_rank[str(cx.get("lawd_cd") or "")], 0, i)
+    return [cx for _, _, cx in sorted(keyed, key=sort_key)]
 
 
 def _pct(a, b):
@@ -694,7 +733,7 @@ def tracker_payload(refresh=False):
     low_max = int(cfg.get("low_floor_max", 3))
     by_key = {c.get("key"): c for c in summ.get("complexes", [])}
     complexes, rows = [], []
-    for cx in cfg["complexes"]:
+    for cx in ordered_complexes(cfg):
         key = cx.get("key")
         sc = by_key.get(key) or {}
         lc = (lsum.get("complexes") or {}).get(key) or {}
@@ -755,13 +794,15 @@ def tracker_payload(refresh=False):
                           "avg": avg, "count": (period.get("avg") or {}).get("count"), "window_days": (period.get("avg") or {}).get("window_days"),
                           "fallback": (period.get("avg") or {}).get("fallback"),
                           "d10": ((target or {}).get("discounts") or {}).get("10") if avg else None,
-                          "d15": ((target or {}).get("discounts") or {}).get("15") if avg else None},
+                          "d15": ((target or {}).get("discounts") or {}).get("15") if avg else None,
+                          "d20": ((target or {}).get("discounts") or {}).get("20") if avg else None},
                 "listings": {"min_tenant": _min_of(ten, target), "min_normal": _min_of(nor, target), "min_all": min_all,
                              "pct_avg": _pct(min_all, avg), "count_tenant": len(ten), "count_normal": len(nor),
                              "count_check": sum(1 for x in ten if x.get("check")), "count_filtered": len(listings) - len(active),
                              "collected_at": lc.get("collected_at")},
                 "period_max": {"amount": pmax.get("amount"), "date": pmax.get("date"), "registered": pmax.get("registered"),
                                "d10": (pmax.get("discounts") or {}).get("10"), "d15": (pmax.get("discounts") or {}).get("15"),
+                               "d20": (pmax.get("discounts") or {}).get("20"),
                                "pct": _pct(min_all, pmax.get("amount"))} if pmax else None,
                 "all_time": {"max": _trade(all_time.get("max")) if all_time.get("status") == "ok" else None,
                              "avg": {k: v for k, v in _avg_block(all_time).items() if k != "trades"}},

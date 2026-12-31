@@ -48,7 +48,7 @@ def eok(v):
 def grade_text(level, basis_ok):
     if not basis_ok:
         return "기준 없음"
-    return {2: "🔴", 1: "🟡"}.get(level, "")
+    return {3: "🟣", 2: "🔴", 1: "🟡"}.get(level, "")
 
 
 def reg_text(r):
@@ -64,19 +64,19 @@ def _info_row(payload, title):
     pw = payload.get("peak_window") or {}
     note = (f"기준: {labels.get('period', '')} 고점 평균가(최고가 계약일 앞뒤 {pw.get('peak_window_days', 30)}일 안 거래 평균, "
             f"{pw.get('peak_window_min_trades', 3)}건 미만이면 {pw.get('peak_window_fallback_days', 60)}일, 기간 안 거래만). "
-            f"해제·직거래 제외. 🟡 -10% 이하 · 🔴 -15% 이하")
+            f"해제·직거래 제외. 🟡 -10% 이하 · 🔴 -15% 이하 · 🟣 -20% 이하(텔레그램 알림은 🔴·🟣만)")
     return [f"부동산 매물 추적 — {title}", f"갱신 {datetime.now().strftime('%Y-%m-%d %H:%M')}", note]
 
 
-BASIS_GROUPS = [("", 2), ("KB시세", 4), ("기준: 고점 평균가", 6), ("현재 매물", 13), ("참고: 2026년 최고가", 6), ("참고: 역사적", 4),
+BASIS_GROUPS = [("", 2), ("KB시세", 4), ("기준: 고점 평균가", 7), ("현재 매물", 13), ("참고: 2026년 최고가", 7), ("참고: 역사적", 4),
                 ("참고: 21~22년", 6), ("기타", 4)]
 BASIS_HEAD = ["단지", "평형",
               "KB 일반가(억)", "KB 하한가(억)", "KB 상한가(억)", "KB 시세기준일",
-              "고점 평균가(억)", "건수", "기간(일)", "기본선 -10%(억)", "목표가 -15%(억)", "기준 상태",
+              "고점 평균가(억)", "건수", "기간(일)", "기본선 -10%(억)", "목표가 -15%(억)", "-20%(억)", "기준 상태",
               "세 낀 최저가(억)", "세 낀 등급", "세 낀 딱지", "세 낀 최저가 매물 수",
               "일반 최저가(억)", "일반 등급", "일반 딱지", "일반 최저가 매물 수",
               "최저가의 고점 평균가 대비(%)", "세 낀 매물 수", "일반 매물 수", "확인 필요 수", "필터 제외 수",
-              "최고가(억)", "계약일", "등기", "-10%(억)", "-15%(억)", "최저가의 최고가 대비(%)",
+              "최고가(억)", "계약일", "등기", "-10%(억)", "-15%(억)", "-20%(억)", "최저가의 최고가 대비(%)",
               "역사적 최고가(억)", "계약일", "역사적 고점 평균가(억)", "건수",
               "전고점(억)", "계약일", "전고점 대비 상승률(%)", "고점 평균가(억)", "건수", "그 대비 상승률(%)",
               "최근 실거래(억)", "최근 실거래 일자", "실거래 갱신", "매물 갱신"]
@@ -103,12 +103,12 @@ def basis_rows(payload):
         rows.append([
             r["name"], r["area_name"],
             eok(kb.get("mid")), eok(kb.get("low")), eok(kb.get("high")), kb.get("price_date"),
-            eok(b.get("avg")), b.get("count") if ok else None, b.get("window_days") if ok else None, eok(b.get("d10")), eok(b.get("d15")),
+            eok(b.get("avg")), b.get("count") if ok else None, b.get("window_days") if ok else None, eok(b.get("d10")), eok(b.get("d15")), eok(b.get("d20")),
             "정상" if ok else f"기준 없음({b.get('reason') or ''})",
             eok(mt["price"]) if mt else None, grade_text(mt["level"], ok) if mt else "", _tags(mt), mt["count_at_min"] if mt else None,
             eok(mn["price"]) if mn else None, grade_text(mn["level"], ok) if mn else "", _tags(mn), mn["count_at_min"] if mn else None,
             l.get("pct_avg"), l.get("count_tenant"), l.get("count_normal"), l.get("count_check"), l.get("count_filtered"),
-            eok(pm.get("amount")), pm.get("date"), reg_text(pm.get("registered")) if pm else None, eok(pm.get("d10")), eok(pm.get("d15")), pm.get("pct"),
+            eok(pm.get("amount")), pm.get("date"), reg_text(pm.get("registered")) if pm else None, eok(pm.get("d10")), eok(pm.get("d15")), eok(pm.get("d20")), pm.get("pct"),
             eok((at.get("max") or {}).get("amount")), (at.get("max") or {}).get("date"),
             eok((at.get("avg") or {}).get("avg")) if (at.get("avg") or {}).get("status") == "ok" else None,
             (at.get("avg") or {}).get("count") if (at.get("avg") or {}).get("status") == "ok" else None,
@@ -151,7 +151,7 @@ def trade_rows(payload):
     rows = [_info_row(payload, f"실거래(후보 단지, {TRADES_FROM[:4]}년 이후, 해제·직거래 포함 전체)"), TRADE_HEAD]
     con = sqlite3.connect(realestate_trades.DB_PATH)
     try:
-        for cx in cfg.get("complexes", []):
+        for cx in realestate_tracker.ordered_complexes(cfg):
             names = cx.get("molit_names") or []
             if not names or not cx.get("lawd_cd"):
                 continue
