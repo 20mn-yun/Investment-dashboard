@@ -1626,9 +1626,6 @@
         #tab-rtrack table.rs-table tr.rs-row:hover > td { background: var(--bg-hover); }
         #tab-rtrack details.rs-hidden { margin-top: 10px; }
         #tab-rtrack .rt-tag.rs-new { color: var(--accent); border-color: var(--accent); }
-        #tab-rtrack .rp-section { border-top: 3px double var(--border); }
-        #tab-rtrack .rs-sub-title { font-size: var(--fs-sm); font-weight: bold; color: var(--text); margin: 14px 0 4px; }
-        #tab-rtrack .rs-sub-title .rt-dim { font-weight: normal; margin-left: 6px; }
         @media (max-width: 600px) { #tab-rtrack { --rt-c1: 6em; --rt-c2: 4.6em; } #tab-rtrack .rt-field { flex-direction: column; gap: 2px; } #tab-rtrack .rt-field > .rt-lab { flex: none; } }
         #tab-wreview .wr-rate { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
         #tab-wreview .wr-rate-big { font-size: var(--fs-2xl); font-weight: bold; color: var(--text); }
@@ -2348,10 +2345,6 @@
     <section class="rs-section" id="rs-section">
         <div class="rs-title">후보 단지(스캔 결과) <span class="rt-dim">추적 중인 단지와 별개 — 조건에 맞는 매물이 있는 단지·평형</span></div>
         <div id="rs-body"><div class="rt-msg">불러오는 중...</div></div>
-    </section>
-    <section class="rs-section rp-section" id="rp-section">
-        <div class="rs-title"><span id="rp-title">형 후보 단지</span> <span class="rt-dim">위 후보 스캔·추적 단지와 별개 — 기준가 대비 많이 내린 순</span></div>
-        <div id="rp-body"><div class="rt-msg">불러오는 중...</div></div>
     </section>
     <details class="rt-fold" id="rt-manage-fold">
         <summary>단지 추가·관리</summary>
@@ -3614,7 +3607,6 @@
             rtRender();
             rtRenderManage();
             rsLoad();
-            rpLoad();
             const busy = d.manual.running || d.complexes.some(c => (c.trades_status && c.trades_status.status === 'collecting') || (c.kb_job && c.kb_job.running));
             if (busy && document.getElementById('tab-rtrack').classList.contains('active')) rtTimer = setTimeout(() => rtLoad(), 15000);
         } catch (e) {
@@ -3741,131 +3733,6 @@
             return rows + c.areas.filter(a => rsOpen[c.naver_no + '|' + a.area_label]).map(a => rsDetail(c, a)).join('');
         }).join('');
         el.innerHTML = cond + `<div class="rt-wrap"><table class="rt-table rs-table">${head}<tbody>${body}</tbody></table></div>` + note + hiddenBox;
-    }
-    let rpData = null, rpOpen = {};
-    async function rpLoad() {
-        const el = document.getElementById('rp-body');
-        if (!el) return;
-        try {
-            const res = await fetch(API_BASE + '/api/realestate/scan/profile?name=brother');
-            const d = await res.json();
-            if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
-            rpData = d;
-            rpRender();
-        } catch (e) {
-            el.innerHTML = `<div class="rt-msg err">형 후보 스캔 결과를 불러오지 못했습니다: ${mvEsc(e.message)} <button class="rt-btn" onclick="rpLoad()">다시 시도</button></div>`;
-        }
-    }
-    function rpBasis(r) {
-        if (r.basis == null) return '<span class="rt-none">기준 없음</span>';
-        if (r.basis_kind === 'year_max') {
-            const t = r.basis_trade || {};
-            const pre = t.registered === false ? '<span class="rt-tag warn" title="등기 전 거래 — 뒤늦게 해제될 수 있음">등기 전</span>' : '';
-            return rtPx(`${pre}<span class="rt-amt">${rtEok(r.basis)}</span>`, `${mvEsc(rtDot(t.date || ''))}${t.floor != null ? ' ' + mvEsc(String(t.floor)) + '층' : ''}`);
-        }
-        const fb = r.basis_kind === 'fallback';
-        return rtPx(`${fb ? '<span class="rt-tag warn" title="고점 평균가 거래 부족 — 1~9월 거래 금액 상위 3건 평균">보조</span>' : ''}<span class="rt-amt">${rtEok(r.basis)}</span>`, fb ? `상위 ${r.basis_count}건` : `${r.basis_count}건`);
-    }
-    function rpRef(r, pct) {
-        if (!r.has_ref && r.ref_basis == null) return '<span class="rt-none">-</span>';
-        if (r.ref_basis == null) return '<span class="rt-none">기준 없음</span>';
-        const fb = r.ref_kind === 'fallback' ? '<span class="rt-tag" title="거래 부족 — 상위 거래 평균(보조)">보조</span>' : '';
-        return rtPx(`${fb}<span class="rt-amt">${rtEok(r.ref_basis)}</span>`, pct != null ? `대비 ${(pct > 0 ? '+' : '') + pct.toFixed(1)}%` : '');
-    }
-    function rpBasisTrades(r) {
-        const e2 = v => (v / 10000).toFixed(2) + '억';
-        if (r.basis_kind === 'year_max') {
-            const t = r.basis_trade || {}, rt = r.ref_trades || [];
-            return `<div class="rt-msg">기준가 ${e2(r.basis)} = 2026년 최고가 거래 1건: ${mvEsc(rtDot(t.date || ''))} ${t.floor != null ? mvEsc(String(t.floor)) + '층' : '-'}${t.registered === false ? ' (등기 전)' : ''}` +
-                (r.ref_basis != null ? ` · 참고 ${mvEsc(rpData.ref_label || '고점 평균가')} ${e2(r.ref_basis)}${r.ref_kind === 'fallback' ? ' (보조: ' + rt.map(x => `${mvEsc(rtDot(x.date))} ${x.floor != null ? mvEsc(String(x.floor)) + '층' : '-'} ${e2(x.amount)}`).join(' · ') + ')' : ''}, 판정에 쓰지 않음` : '') + '</div>';
-        }
-        if (r.basis_kind !== 'fallback' || !(r.basis_trades || []).length) return '';
-        return `<div class="rt-msg">보조 기준가 ${e2(r.basis)} = 1~9월 거래 금액 상위 ${r.basis_trades.length}건 평균: ` +
-            r.basis_trades.map(t => `${mvEsc(rtDot(t.date))} ${t.floor != null ? mvEsc(String(t.floor)) + '층' : '-'} ${e2(t.amount)}`).join(' · ') + '</div>';
-    }
-    function rpType(x) {
-        return x.excl_area != null ? `${mvEsc(x.type_name || '')} <span class="rt-dim">${Number(x.excl_area)}㎡</span>` : mvEsc(x.type_name || '-');
-    }
-    function rpTrade(t, monthOnly) {
-        if (!t || t.amount == null) return '<span class="rt-none">-</span>';
-        return rtPx(`<span class="rt-amt">${rtEok(t.amount)}</span>`, mvEsc(monthOnly ? (t.date || '').slice(0, 7).replace('-', '.') : rtDot(t.date)) + (t.floor != null && monthOnly ? ` ${t.floor}층` : ''));
-    }
-    function rpUnits(r, withPct, withGap) {
-        return `<div class="rt-mini-wrap"><table class="rt-mini"><thead><tr><th>타입(전용)</th><th>동</th><th>층</th><th>향</th><th class="rt-r">호가</th>${withPct ? '<th class="rt-r">기준가 대비</th>' : ''}${withGap ? '<th>모자란 정도</th>' : ''}<th>구분</th><th>딱지</th><th>매물</th></tr></thead><tbody>` +
-            (r.units || []).map(x => `<tr><td class="l">${rpType(x)}</td><td>${mvEsc(x.dong || '-')}</td><td>${mvEsc(x.floor_text || (x.floor != null ? x.floor + '층' : '-'))}</td><td>${mvEsc(rtDir(x.direction))}</td>` +
-                `<td>${rtPx(`<span class="rt-amt">${rtEok(x.price)}</span>`, x.price_max && rtEok(x.price_max) !== rtEok(x.price) ? `최고 ${rtEok(x.price_max)}` : '')}</td>` +
-                (withPct ? `<td>${rtPct(x.pct)}</td>` : '') + (withGap ? `<td class="l">${mvEsc(x.near_gap || '-')}</td>` : '') + `<td class="l">${x.tenant ? '세 낀' : '일반'}</td>` +
-                `<td>${x.low ? '<span class="rt-tag">저층</span>' : ''}${x.check ? `<span class="rt-tag warn" title="${RT_CHECK}">확인 필요</span>` : ''}${!x.low && !x.check ? '-' : ''}</td>` +
-                `<td>${x.url ? `<a href="${mvEsc(x.url)}" target="_blank" rel="noopener">열기</a>` : '-'}</td></tr>`).join('') + '</tbody></table></div>';
-    }
-    function rpToggle(key) { rpOpen[key] = !rpOpen[key]; rpRender(); }
-    function rpRender() {
-        const d = rpData, el = document.getElementById('rp-body'), r0 = d.round;
-        const t = document.getElementById('rp-title');
-        if (t && d.title) t.textContent = d.title;
-        if (!r0) { el.innerHTML = '<div class="rt-msg">아직 스캔한 적이 없습니다 (sh scripts/realestate_scan_profile.sh brother)</div>'; return; }
-        const st = RS_STATUS[r0.status] || r0.status;
-        const cs = d.complexes || [], un = d.undecided || [], nr = d.near || [];
-        const cond = `<div class="rt-msg rs-cond">스캔 ${rtTime(r0.finished_at || r0.started_at)} · ${mvEsc(d.condition_text || '')} · ${mvEsc(st)}${r0.status === 'done' ? '' : ` (조회한 단지 ${r0.complexes_done}개)`}${r0.message ? ' · ' + mvEsc(r0.message) : ''} · 충족 ${cs.length}곳</div>`;
-        const ym = d.basis_mode === 'year_max';
-        const bh = ym ? '<th class="rt-r">기준가<br>(계약일·층)</th>' : '<th class="rt-r">기준가<br>(거래 건수)</th>';
-        const ph = ym ? `<th class="rt-r">참고<br>${mvEsc((d.ref_label || '').replace(' 고점 평균가', ''))} 고점 평균가</th>` : '<th class="rt-r">2026년<br>최고가</th>';
-        const head = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th>' + bh +
-            ph + '<th class="rt-r">충족<br>매물 수</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">세 낀 매물<br>최저 호가</th><th class="rt-r">최근 실거래</th><th>네이버</th></tr></thead>';
-        const row = (r, key, cells) => {
-            const open = !!rpOpen[key];
-            return `<tr class="rs-row rs-first${open ? ' open' : ''}" onclick="rpToggle('${mvEsc(key)}')" title="눌러서 매물 보기">` +
-                `<td class="l">${mvEsc(r.gu || '')}</td><td class="l">${mvEsc(r.dong_name || '-')}</td>` +
-                `<td class="l rt-key"><span class="rt-nm">${mvEsc(r.name || '')}</span> <span class="rt-dim">${open ? '▾' : '▸'}</span></td>` +
-                `<td>${r.households != null ? Number(r.households).toLocaleString() : '-'}</td><td class="c">${r.build_year || '-'}</td>` +
-                `<td>${r.kb_mid != null ? `<span class="rt-amt">${rtEok(r.kb_mid)}</span>` : '<span class="rt-none">-</span>'}</td>` + cells +
-                `<td class="c"><a href="${mvEsc(r.naver_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">단지</a></td></tr>`;
-        };
-        const body = cs.map(r => {
-            const key = 'c' + r.naver_no + '|' + r.area_label;
-            const cells = `<td>${rpBasis(r)}</td><td>${ym ? rpRef(r, r.ref_min_pct) : rpTrade(r.peak_year, true)}</td><td><span class="rt-amt">${r.count}</span></td>` +
-                `<td><span class="rt-amt">${rtEok(r.min_price)}</span></td><td>${rtPct(r.min_pct)}</td>` +
-                `<td>${r.tenant_min_price != null ? `<span class="rt-amt">${rtEok(r.tenant_min_price)}</span>` : '<span class="rt-none">-</span>'}</td>` +
-                `<td>${rpTrade(r.recent, false)}</td>`;
-            return row(r, key, cells) + (rpOpen[key] ? `<tr class="rt-detail"><td colspan="14"><div class="rt-detail-in"><div class="rt-sub">${mvEsc(r.name || '')} 전용 ${mvEsc(r.area_label)}㎡ — 충족 매물 ${r.units.length}건 (가격순)</div>${rpBasisTrades(r)}${rpUnits(r, true)}</div></td></tr>` : '');
-        }).join('');
-        const table = cs.length ? `<div class="rt-wrap"><table class="rt-table rs-table rp-table">${head}<tbody>${body}</tbody></table></div>` : '<div class="rt-msg">조건을 모두 만족하는 매물이 있는 단지가 없습니다</div>';
-        const uhead = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th>사유</th><th class="rt-r">호가 범위 안<br>매물 수</th><th class="rt-r">최저 호가</th><th class="rt-r">2026년<br>최고가</th><th class="rt-r">최근 실거래</th><th>네이버</th></tr></thead>';
-        const ubody = un.map(r => {
-            const key = 'u' + r.naver_no + '|' + r.area_label;
-            const cells = `<td class="l"><span class="rt-tag warn" title="${mvEsc(r.match_note || '')}">${mvEsc(r.reason)}</span></td><td><span class="rt-amt">${r.count}</span></td>` +
-                `<td><span class="rt-amt">${rtEok(r.min_price)}</span></td><td>${rpTrade(r.peak_year, true)}</td><td>${rpTrade(r.recent, false)}</td>`;
-            return row(r, key, cells) + (rpOpen[key] ? `<tr class="rt-detail"><td colspan="12"><div class="rt-detail-in"><div class="rt-sub">${mvEsc(r.name || '')} 전용 ${mvEsc(r.area_label)}㎡ — 호가 범위 안 매물 ${r.units.length}건${r.match_note ? ' · ' + mvEsc(r.match_note) : ''}</div>${rpUnits(r, false)}</div></td></tr>` : '');
-        }).join('');
-        const und = un.length ? `<div class="rs-sub-title">하락률 판정 불가 ${un.length}곳 <span class="rt-dim">기준가를 정할 수 없어 호가 범위만 맞는 단지</span></div><div class="rt-wrap"><table class="rt-table rs-table rp-table">${uhead}<tbody>${ubody}</tbody></table></div>` : '';
-        const nhead = '<thead><tr><th>구</th><th>동</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th>' + bh +
-            '<th>미달 사유</th><th>모자란 정도</th><th class="rt-r">매물 수</th><th class="rt-r">가장 가까운<br>매물 호가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">최근 실거래</th><th>네이버</th></tr></thead>';
-        const nsec = k => {
-            const rows = nr.filter(r => r.kind === k);
-            if (!rows.length) return '';
-            const b = rows.map(r => {
-                const key = 'n' + k + r.naver_no + '|' + r.area_label;
-                const cells = `<td>${rpBasis(r)}</td><td class="l"><span class="rt-tag warn">${mvEsc(r.reason)}</span></td><td class="l">${mvEsc(r.gap)}</td>` +
-                    `<td><span class="rt-amt">${r.count}</span></td><td><span class="rt-amt">${rtEok(r.best_price)}</span></td><td>${rtPct(r.best_pct)}</td><td>${rpTrade(r.recent, false)}</td>`;
-                return row(r, key, cells) + (rpOpen[key] ? `<tr class="rt-detail"><td colspan="14"><div class="rt-detail-in"><div class="rt-sub">${mvEsc(r.name || '')} 전용 ${mvEsc(r.area_label)}㎡ — ${mvEsc(k)}) 매물 ${r.units.length}건</div>${rpBasisTrades(r)}${rpUnits(r, true, true)}</div></td></tr>` : '');
-            }).join('');
-            return `<div class="rt-msg">${mvEsc(k)}) ${mvEsc(rows[0].kind_text)} — ${rows.length}곳</div><div class="rt-wrap"><table class="rt-table rs-table rp-table">${nhead}<tbody>${b}</tbody></table></div>`;
-        };
-        const near = nr.length ? `<div class="rs-sub-title">아깝게 미달 ${nr.length}곳 <span class="rt-dim">충족 조건에 조금 못 미친 매물이 있는 단지</span></div>` + nsec('가') + nsec('나') : '';
-        const dd = d.diff || {};
-        const diff = dd.prev ? `<div class="rt-msg">지난 회차(${rtTime(dd.prev_at)}) 대비 매물: 새로 ${(dd.new || []).length} · 빠짐 ${(dd.removed || []).length} · 호가 바뀜 ${(dd.changed || []).length}` +
-            `${dd.relisted ? ` <span class="rt-dim" title="층 표기만 다른 같은 매물 — 중개사가 내렸다 다시 올린 것으로 추정, 변화로 세지 않음">· 재등록 추정 ${dd.relisted}</span>` : ''}</div>` : '';
-        const fx = d.fixed || [];
-        const fopen = !!rpOpen.fixed;
-        const fixed = fx.length ? `<div class="rs-sub-title" style="cursor:pointer" onclick="rpToggle('fixed')">고정 단지 ${fx.length}곳 ${fopen ? '▾' : '▸'} <span class="rt-dim">목록을 고른 날짜 ${mvEsc(d.fixed_selected_on || '')} · 매주 전부 조회, KB 일반가는 참고</span></div>` +
-            (fopen ? '<div class="rt-wrap"><table class="rt-table rs-table rp-table"><thead><tr><th>구</th><th>단지</th><th class="rt-r">세대수</th><th>준공</th><th class="rt-r">KB시세<br>일반가</th><th class="rt-r">최저 호가</th><th class="rt-r">기준가</th><th class="rt-r">기준가<br>대비</th><th class="rt-r">매물 수</th>' + (ym ? ph : '') + '</tr></thead><tbody>' +
-                fx.map(f => { const k = Object.values(f.kb_mid || {})[0];
-                    return `<tr><td class="l">${mvEsc(f.gu || '')}</td><td class="l">${mvEsc(f.name || '')}</td><td>${f.households != null ? Number(f.households).toLocaleString() : '-'}</td><td class="c">${f.build_year || '-'}</td>` +
-                        `<td>${k != null ? `<span class="rt-amt">${rtEok(k)}</span>` : '<span class="rt-none">-</span>'}</td>` +
-                        `<td>${f.min_price != null ? `<span class="rt-amt">${rtEok(f.min_price)}</span>` : `<span class="rt-none">${f.scanned ? '매물 없음' : '조회 안 됨'}</span>`}</td>` +
-                        `<td>${ym ? rpBasis(f) : (f.basis != null ? `${f.basis_kind === 'fallback' ? '<span class="rt-tag warn">보조</span>' : ''}<span class="rt-amt">${rtEok(f.basis)}</span>` : '<span class="rt-none">기준 없음</span>')}</td>` +
-                        `<td>${f.min_pct != null ? rtPct(f.min_pct) : '<span class="rt-none">-</span>'}</td><td><span class="rt-amt">${f.units_total || 0}</span></td>${ym ? `<td>${rpRef(f, f.ref_min_pct)}</td>` : ''}</tr>`; }).join('') + '</tbody></table></div>' : '') : '';
-        el.innerHTML = cond + diff + table + near + und + fixed + `<div class="rt-msg">${mvEsc(d.basis_rule || '')}. 기준가 대비는 반올림 전 값으로 판정</div>`;
     }
     function rsSrc(c) {
         const s = c.sources || [];
