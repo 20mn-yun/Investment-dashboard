@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.yun.realestate-targets</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>/Users/yun/investment_dashboard/scripts/realestate_listings_targets.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/yun/investment_dashboard</string>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>10</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>14</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+    </array>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/Users/yun/investment_dashboard/logs/realestate_targets.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/yun/investment_dashboard/logs/realestate_targets.log</string>
+</dict>
+</plist>

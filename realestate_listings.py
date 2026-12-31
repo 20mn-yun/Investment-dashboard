@@ -4,7 +4,12 @@
 같은 페이지 안에서 단지 페이지가 스스로 쓰는 front-api 를 부른다. 이 파일은 표준 라이브러리와 playwright 만 쓴다
 (.venv-realestate 의 파이썬으로 실행. 대시보드 파이썬에는 playwright 를 넣지 않는다).
 
-  --once            설정의 단지를 한 번 수집·판정·알림 (처음 회차는 저장만 하고 조건에 맞는 매물을 요약 1건으로 보냄)
+  --once            설정의 단지를 한 번 수집·판정·알림 (처음 회차는 저장만 하고 조건에 맞는 매물을 요약 1건으로 보냄).
+                    지정가(평형별 designated_eok) 이하 매물은 🚨 알림을 따로 보낸다
+  --targets         --once 와 함께: 지정가가 있는 단지의 그 평형만 받아 🚨 지정가 알림만 보낸다(매물 표·요약·갱신 시각은 그대로).
+                    지정가가 하나도 없으면 네이버에 접속하지 않고 끝낸다. 오늘 차단된 회차가 있으면 건너뛴다
+  --wait-lock N     다른 매물 수집이 진행 중이면 최대 N초 기다린다(기본 0 = 바로 건너뜀)
+  --test-designated 🚨 지정가 알림 양식 시험 메시지 1건 발송('[테스트]' 표시, 알림 이력에 남기지 않음)
   --dry-run         수집·판정만 하고 출력 (매물 저장·알림·상태 파일 쓰기 없음)
   --test-alert      알림 양식 시험 메시지 1건 발송
   --complex-info N  단지 번호 N 의 이름·주소·평형 목록을 JSON 으로 출력
@@ -47,6 +52,9 @@ LAUNCH_WAITS = (0, 120, 300)
 FAIL_ALERT_HOURS = 6
 BLOCK_STATUSES = (403, 429)
 LEVEL_ICON = {1: "🟡", 2: "🔴"}
+DESIGNATED_ICON = "🚨"
+DIR_KO = {"EE": "동향", "WW": "서향", "SS": "남향", "NN": "북향", "ES": "남동향", "WS": "남서향", "EN": "북동향", "WN": "북서향",
+          "SE": "남동향", "SW": "남서향", "NE": "북동향", "NW": "북서향"}
 
 FETCH_JS = """async (p) => {
     const o = p.body
@@ -225,7 +233,7 @@ class FinLand:
         return parse_complex(complex_no, c, groups)
 
     def target_pyeong_types(self, cx):
-        """설정한 평형(areas)에 드는 네이버 면적 타입 번호. 못 고르면 빈 목록(전체 요청)."""
+        """cx 의 평형(areas)에 드는 네이버 면적 타입 번호. 못 고르면 빈 목록(전체 요청)."""
         groups = self.call(PYEONG_API.format(cx["naver_complex_no"])) or []
         return [t["number"] for g in groups for t in (g.get("pyeongTypes") or [])
                 if t.get("number") is not None and area_of(cx, t.get("exclusiveArea"))]
@@ -399,6 +407,24 @@ def area_of(cx, excl):
     return None
 
 
+def designated_amount(area):
+    """평형의 지정가(설정은 억, 반환은 만원 정수). 없거나 잘못된 값이면 None."""
+    v = (area or {}).get("designated_eok")
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        amt = int(round(float(v) * 10000))
+    except (TypeError, ValueError):
+        return None
+    return amt if amt > 0 else None
+
+
+def designated_view(cx):
+    """지정가가 있는 평형만 남긴 단지 설정. 없으면 None."""
+    areas = [a for a in cx.get("areas", []) if designated_amount(a)]
+    return dict(cx, areas=areas) if areas else None
+
+
 def passes_filters(cx, g):
     f = cx.get("filters") or {}
     if f.get("exclude_dongs") and str(g.get("dong") or "") in {str(d) for d in f["exclude_dongs"]}:
@@ -489,7 +515,7 @@ def alert_text(cx, area, g, level, barea, period_label, kind, old_price=None, te
 
 def connect():
     os.makedirs(CACHE_DIR, exist_ok=True)
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30)
     con.executescript("""
         CREATE TABLE IF NOT EXISTS listings (
             unit_id TEXT PRIMARY KEY,
@@ -536,12 +562,31 @@ def connect():
             seconds REAL,
             message TEXT
         );
+        CREATE TABLE IF NOT EXISTS designated_alerts (
+            id INTEGER PRIMARY KEY,
+            complex_key TEXT NOT NULL,
+            area_label TEXT NOT NULL,
+            unit_id TEXT,
+            article_nos TEXT NOT NULL,
+            dong TEXT,
+            floor INTEGER,
+            floor_text TEXT,
+            direction TEXT,
+            price INTEGER NOT NULL,
+            designated INTEGER NOT NULL,
+            reason TEXT,
+            mode TEXT,
+            sent_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_designated_alerts ON designated_alerts(complex_key, area_label);
     """)
     have = {r[1] for r in con.execute("PRAGMA table_info(listings)")}
     for col, decl in (("movein_terms", "TEXT"), ("tenant_check", "INTEGER NOT NULL DEFAULT 0"),
                       ("low_floor", "INTEGER NOT NULL DEFAULT 0"), ("floor_texts", "TEXT")):
         if col not in have:
             con.execute(f"ALTER TABLE listings ADD COLUMN {col} {decl}")
+    if "mode" not in {r[1] for r in con.execute("PRAGMA table_info(listing_runs)")}:
+        con.execute("ALTER TABLE listing_runs ADD COLUMN mode TEXT")
     con.commit()
     return con
 
@@ -616,6 +661,119 @@ def save(con, cx, judged, now):
     return len(gone)
 
 
+def designated_records(con, complex_key):
+    rows = con.execute("SELECT area_label, article_nos, dong, floor, direction, price, designated, sent_at FROM designated_alerts "
+                       "WHERE complex_key=? ORDER BY sent_at, id", (complex_key,)).fetchall()
+    return [{"area_label": r[0], "article_nos": json.loads(r[1]), "dong": r[2], "floor": r[3], "direction": r[4],
+             "price": r[5], "designated": r[6], "sent_at": r[7]} for r in rows]
+
+
+def _known(a, b):
+    return a not in (None, "") and b not in (None, "")
+
+
+def same_house(rec, g):
+    """지정가 알림 이력(rec)과 지금 매물(g)이 같은 집인가. 매물 번호가 겹치거나 동·층(숫자)·향이 모두 같으면 같은 집.
+    동·층·향 중 아는 값이 서로 다르면 다른 집. 애매하면 다른 집(=알림을 보냄)으로 본다."""
+    if _known(rec.get("dong"), g.get("dong")) and str(rec["dong"]) != str(g["dong"]):
+        return False
+    if rec.get("floor") is not None and g.get("floor") is not None and int(rec["floor"]) != int(g["floor"]):
+        return False
+    if _known(rec.get("direction"), g.get("direction")) and rec["direction"] != g["direction"]:
+        return False
+    if set(rec.get("article_nos") or []) & set(g.get("article_nos") or []):
+        return True
+    return (_known(rec.get("dong"), g.get("dong")) and _known(rec.get("direction"), g.get("direction"))
+            and rec.get("floor") is not None and g.get("floor") is not None)
+
+
+def designated_decision(g, designated, records):
+    """(사유, 지난 알림 가격) 또는 None. 사유: new(처음) / price_down(지난 🚨 가격보다 내림) / changed(지정가가 바뀐 뒤 처음)."""
+    if designated is None or g["price"] > designated:
+        return None
+    matched = [r for r in records if same_house(r, g)]
+    if not matched:
+        return "new", None
+    same = [r for r in matched if r["designated"] == designated]
+    if not same:
+        return "changed", None
+    last = same[-1]["price"]
+    return ("price_down", last) if g["price"] < last else None
+
+
+def already_designated(j, records):
+    """이 매물을 지금 가격으로 이미 🚨 알렸는가(🟡🔴 알림에서 뺄지 판단)."""
+    return any(r["price"] == j["price"] and str(r["area_label"]) == str((j.get("area") or {}).get("label")) and same_house(r, j)
+               for r in records)
+
+
+def designated_candidates(con, cx, units, baseline):
+    """지정가 이하이면서 아직 알리지 않은(또는 다시 알릴) 매물. units 는 merge_units/judge 결과."""
+    recs = designated_records(con, cx["key"])
+    out = []
+    for g in units:
+        area = g.get("area") or area_of(cx, g.get("excl_area"))
+        amt = designated_amount(area)
+        if not amt or g["price"] > amt or not passes_filters(cx, g):
+            continue
+        label = str(area["label"])
+        dec = designated_decision(g, amt, [r for r in recs if str(r["area_label"]) == label])
+        if dec:
+            out.append(dict(g, area=area, designated=amt, d_reason=dec[0], d_last=dec[1],
+                            barea=g.get("barea") or _baseline_area(baseline, cx["key"], label)))
+    return sorted(out, key=lambda x: (str(x["area"]["label"]), x["price"]))
+
+
+def designated_text(cx, g, period_label, test=False):
+    avg, _ = basis_prices(g.get("barea"))
+    head = f"{DESIGNATED_ICON} {'[테스트] ' if test else ''}[부동산] 지정가 이하 매물 — {cx['name']} 전용 {g['area']['label']}㎡"
+    fl = floor_label(g)
+    where = " · ".join(x for x in (f"{g['dong']}동" if g.get("dong") else "", fl,
+                                     DIR_KO.get(g.get("direction") or "", g.get("direction") or "")) if x)
+    tags = ["세 낀 매물" if g.get("tenant") else "일반 매물"]
+    if g.get("low") and fl != "저층":
+        tags.append("저층")
+    if g.get("check"):
+        tags.append("확인 필요")
+    basis = (f"{re.sub(r'\(.*?\)', '', period_label).strip()} 고점 평균가 {eok(avg)} 대비 {_pct(g['price'], avg):+.1f}%"
+             if avg else "기준가 없음(거래 부족)")
+    lines = [head, f"호가 {eok(g['price'])} (지정가 {eok(g['designated'])})", basis]
+    if where:
+        lines.append(where)
+    lines.append(" · ".join(tags))
+    if g.get("check"):
+        lines.append(CHECK_NOTE)
+    if g.get("d_reason") == "price_down":
+        lines.append(f"가격 인하: 지난 {DESIGNATED_ICON} 알림 {eok(g['d_last'])} → {eok(g['price'])}")
+    elif g.get("d_reason") == "changed":
+        lines.append("지정가가 바뀌어 다시 알림")
+    if g.get("exposure_date"):
+        lines.append(f"최초 등록(묶음 기준) {g['exposure_date']}")
+    lines.append(ARTICLE_LINK.format(g["rep_article_no"]) if g.get("rep_article_no") else cx.get("naver_url", ""))
+    return "\n".join(lines)
+
+
+def send_designated(con, cx, cands, period_label, now, mode, dry=False):
+    """🚨 알림을 보내고, 발송에 성공한 것만 이력에 남긴다. 보낸 매물의 unit_id·가격 목록을 돌려준다."""
+    sent = []
+    for g in cands:
+        text = designated_text(cx, g, period_label)
+        if dry:
+            print("   --- (dry-run) 보낼 🚨 알림\n   " + text.replace("\n", "\n   "))
+            continue
+        ok = tg_send(text)
+        print(f"  {DESIGNATED_ICON} 지정가 알림 {g.get('unit_id') or g.get('rep_article_no')} {eok(g['price'])}: {'성공' if ok else '실패'}", flush=True)
+        if not ok:
+            continue
+        with con:
+            con.execute("INSERT INTO designated_alerts (complex_key, area_label, unit_id, article_nos, dong, floor, floor_text, direction, "
+                        "price, designated, reason, mode, sent_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (cx["key"], str(g["area"]["label"]), g.get("unit_id"), json.dumps(g.get("article_nos") or []), g.get("dong"),
+                         g.get("floor"), g.get("floor_text"), g.get("direction"), g["price"], g["designated"], g["d_reason"], mode, now))
+        sent.append((g.get("unit_id"), g["price"]))
+    return sent
+
+
 LISTING_KEYS = ("unit_id", "rep_article_no", "dong", "floor_text", "floor", "total_floor", "direction", "excl_area", "type_name",
                 "price", "price_max", "tenant", "check", "low", "tenant_terms", "movein_terms", "realtor_count", "naver_groups",
                 "exposure_date", "confirm_date", "level", "passes_filters", "description")
@@ -666,15 +824,32 @@ def fail_alert(reason, state, dry):
     state["fail_alerts"][key] = time.time()
 
 
-def run(dry=False, only=None):
+def _log_run(con, now, key, status, mode, groups=None, requests=None, seconds=None, message=None):
+    with con:
+        con.execute("INSERT INTO listing_runs (run_at, complex_key, status, groups, requests, seconds, message, mode) VALUES (?,?,?,?,?,?,?,?)",
+                    (now, key, status, groups, requests, seconds, message, mode))
+
+
+def run(dry=False, only=None, targets=False):
+    """targets=False: 전체 수집(18시). targets=True: 지정가가 있는 평형만 받아 🚨 알림만(10·14시, 매물 표·요약은 그대로)."""
     cfg = load_config()
     keywords = cfg.get("tenant_keywords", [])
     movein = cfg.get("movein_keywords", [])
     low_max = int(cfg.get("low_floor_max", 3))
     baseline = _read_json(BASELINE_PATH, None)
     period_label = (cfg.get("baselines", {}).get("period") or {}).get("label", "기준 기간")
+    mode = "targets" if targets else "full"
     state = _state()
-    complexes = [c for c in cfg.get("complexes", []) if c.get("naver_complex_no") and (not only or c["naver_complex_no"] == str(only))]
+    today = datetime.now().date().isoformat()
+    complexes = [c for c in cfg.get("complexes", []) if c.get("naver_complex_no") and (not only or str(only) in (c["naver_complex_no"], c.get("key")))]
+    if targets:
+        complexes = [v for v in (designated_view(c) for c in complexes) if v]
+        if not complexes:
+            print("지정가가 있는 평형이 없음 — 네이버에 접속하지 않고 끝냄")
+            return 0, {}, period_label
+        if state.get("blocked_on") == today:
+            print(f"오늘({today}) 앞선 회차가 차단 응답을 받았으므로 이번 지정가 회차는 건너뜀(18시 전체 회차는 그대로 실행)")
+            return 0, {}, period_label
     if not complexes:
         print("수집할 단지 없음(naver_complex_no 가 있는 단지가 없음)")
         return 0, {}, period_label
@@ -685,6 +860,7 @@ def run(dry=False, only=None):
     results = {}
     skipped, stop = [], None
     code = 0
+    total_requests = None
     con = connect()
     try:
         with FinLand() as fl:
@@ -696,9 +872,8 @@ def run(dry=False, only=None):
                     blocked = isinstance(e, BlockedError)
                     print(f"[{cx['name']}] 수집 실패{'(차단 — 회차 중단)' if blocked else '(이 단지만 건너뜀)'}: {e}", flush=True)
                     if not dry:
-                        with con:
-                            con.execute("INSERT INTO listing_runs (run_at, complex_key, status, requests, seconds, message) VALUES (?,?,?,?,?,?)",
-                                        (now, cx["key"], "blocked" if blocked else "fail", fl.requests - r0, round(time.time() - c0, 1), str(e)[:300]))
+                        _log_run(con, now, cx["key"], "blocked" if blocked else "fail", mode, None, fl.requests - r0,
+                                 round(time.time() - c0, 1), str(e)[:300])
                     code = 1
                     if blocked:
                         stop = f"{cx['name']} {e}"
@@ -707,15 +882,39 @@ def run(dry=False, only=None):
                     continue
                 units, by_article = _existing_units(con, cx["key"])
                 groups = merge_units([parse_group(it, keywords, movein) for it in raw], by_article, low_max)
+                if targets:
+                    picked = [dict(g, area=area_of(cx, g["excl_area"]), unit_id=next((by_article[n] for n in g["article_nos"] if n in by_article),
+                                                                                     f"naver-{g['rep_article_no']}"))
+                              for g in groups]
+                    picked = [g for g in picked if g["area"]]
+                    cands = designated_candidates(con, cx, picked, baseline)
+                    results[cx["key"]] = {"cx": cx, "judged": picked, "first": False, "to_alert": [], "designated": cands, "mode_targets": True,
+                                          "naver_groups": len(raw), "requests": fl.requests - r0, "seconds": round(time.time() - c0, 1)}
+                    sent = [] if dry else send_designated(con, cx, cands, period_label, now, mode)
+                    if not dry:
+                        _log_run(con, now, cx["key"], "ok", mode, len(picked), results[cx["key"]]["requests"], results[cx["key"]]["seconds"],
+                                 f"designated={len(cands)} sent={len(sent)}")
+                    continue
                 first = not state["initialized"].get(cx["key"]) and not units
                 judged = judge(cx, groups, units, by_article, baseline)
-                to_alert = [j for j in judged if j["notify"]]
-                results[cx["key"]] = {"cx": cx, "judged": judged, "first": first, "to_alert": to_alert, "naver_groups": len(raw),
+                cands = designated_candidates(con, cx, judged, baseline)
+                results[cx["key"]] = {"cx": cx, "judged": judged, "first": first, "to_alert": [j for j in judged if j["notify"]],
+                                      "designated": cands, "naver_groups": len(raw),
                                       "requests": fl.requests - r0, "seconds": round(time.time() - c0, 1)}
                 if dry:
+                    results[cx["key"]]["to_alert"] = [j for j in judged if j["notify"]
+                                                      and not already_designated(j, designated_records(con, cx["key"]))
+                                                      and not any(j["unit_id"] == c["unit_id"] and j["price"] == c["price"] for c in cands)]
                     continue
+                gone = save(con, cx, judged, now)
+                sent = set(send_designated(con, cx, cands, period_label, now, mode))
+                recs = designated_records(con, cx["key"])
+                to_alert = [j for j in judged if j["notify"] and (j["unit_id"], j["price"]) not in sent and not already_designated(j, recs)]
+                held = sum(1 for j in judged if j["notify"]) - len(to_alert)
+                if held:
+                    print(f"  {DESIGNATED_ICON} 로 알린 같은 가격 매물 {held}건은 🟡🔴 알림에서 뺌", flush=True)
+                results[cx["key"]]["to_alert"] = to_alert
                 if first:
-                    gone = save(con, cx, judged, now)
                     if to_alert:
                         lines = [f"[부동산] {cx['name']} 매물 추적 시작 — 지금 조건에 맞는 매물 {len(to_alert)}건"]
                         for j in sorted(to_alert, key=lambda x: x["price"])[:15]:
@@ -730,40 +929,45 @@ def run(dry=False, only=None):
                         print(f"  첫 회차 요약 알림 발송: {'성공' if tg_send(chr(10).join(lines)) else '실패'}", flush=True)
                     state["initialized"][cx["key"]] = now
                 else:
-                    gone = save(con, cx, judged, now)
                     for j in to_alert:
                         ok = tg_send(alert_text(cx, j["area"], j, j["level"], j["barea"], period_label, j["kind"], j["old_price"]))
                         print(f"  알림 발송 {j['unit_id']} {eok(j['price'])}: {'성공' if ok else '실패'}", flush=True)
-                with con:
-                    con.execute("INSERT INTO listing_runs (run_at, complex_key, status, groups, requests, seconds, message) VALUES (?,?,?,?,?,?,?)",
-                                (now, cx["key"], "ok", len(judged), results[cx["key"]]["requests"], results[cx["key"]]["seconds"],
-                                 f"first={first} alerts={len(to_alert)} gone={gone}"))
+                _log_run(con, now, cx["key"], "ok", mode, len(judged), results[cx["key"]]["requests"], results[cx["key"]]["seconds"],
+                         f"first={first} alerts={len(to_alert)} designated={len(sent)} gone={gone}")
             total_requests = fl.requests
         gone_list = "; ".join(f"{n}: {m}" for n, m in skipped)
+        label = "지정가 회차" if targets else "회차"
         if stop:
-            fail_alert(f"차단 응답으로 회차 중단 — {stop}" + (f" / 앞서 건너뛴 단지 {len(skipped)}곳 — {gone_list}" if skipped else ""), state, dry)
+            if not dry:
+                state["blocked_on"] = today
+            fail_alert(f"차단 응답으로 {label} 중단 — {stop}" + (f" / 앞서 건너뛴 단지 {len(skipped)}곳 — {gone_list}" if skipped else ""), state, dry)
         elif skipped:
-            fail_alert(f"단지 {len(skipped)}곳 건너뜀(나머지 {len(results)}곳은 수집함) — {gone_list}", state, dry)
+            fail_alert(f"단지 {len(skipped)}곳 건너뜀(나머지 {len(results)}곳은 수집함, {label}) — {gone_list}", state, dry)
+    except BlockedError as e:
+        print(f"수집 실패(차단): {e}", flush=True)
+        if not dry:
+            state["blocked_on"] = today
+        fail_alert(str(e), state, dry)
+        code = 1
     except CollectError as e:
         print(f"수집 실패: {e}", flush=True)
         fail_alert(str(e), state, dry)
         code = 1
-        total_requests = None
     except Exception as e:
         print(f"수집 실패(예상 못 한 오류): {type(e).__name__}: {e}", flush=True)
         fail_alert(f"{type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''}", state, dry)
         code = 1
-        total_requests = None
     finally:
         con.close()
     if not dry:
         _atomic_write_json(STATE_PATH, state)
-        prev = _read_json(LISTINGS_SUMMARY_PATH, {"complexes": {}})
-        for key, r in results.items():
-            prev["complexes"][key] = {"name": r["cx"]["name"], "collected_at": now, "areas": area_summary(r["judged"], r["cx"])}
-        prev["updated_at"] = now
-        _atomic_write_json(LISTINGS_SUMMARY_PATH, prev)
-    print(f"회차 끝: 단지 {len(results)}개, front-api 포함 요청 {total_requests}회, {time.time() - t0:.1f}초, 종료 코드 {code}")
+        if not targets:
+            prev = _read_json(LISTINGS_SUMMARY_PATH, {"complexes": {}})
+            for key, r in results.items():
+                prev["complexes"][key] = {"name": r["cx"]["name"], "collected_at": now, "areas": area_summary(r["judged"], r["cx"])}
+            prev["updated_at"] = now
+            _atomic_write_json(LISTINGS_SUMMARY_PATH, prev)
+    print(f"{'지정가 ' if targets else ''}회차 끝: 단지 {len(results)}개, front-api 포함 요청 {total_requests}회, {time.time() - t0:.1f}초, 종료 코드 {code}")
     return code, results, period_label
 
 
@@ -771,6 +975,17 @@ def print_results(results, period_label):
     for key, r in results.items():
         cx = r["cx"]
         j_all = r["judged"]
+        if r.get("mode_targets"):
+            print(f"\n■ {cx['name']} 지정가 평형만 — 네이버 묶음 {r['naver_groups']}개 → 집 {len(j_all)}개 · 요청 {r['requests']}회 · {r['seconds']}초")
+            for g in sorted(j_all, key=lambda x: x["price"])[:5]:
+                amt = designated_amount(g["area"])
+                print(f"    전용 {g['area']['label']}㎡ 최저권 {eok(g['price'])} | 지정가 {eok(amt)} | {g.get('dong') or '?'}동 {g['floor_text']}"
+                      f"{' | 지정가 이하' if amt and g['price'] <= amt else ''}")
+            dz = r.get("designated") or []
+            print(f"\n  {DESIGNATED_ICON} 지정가 알림이 갔을 매물 {len(dz)}건")
+            for g in dz:
+                print("   ---\n   " + designated_text(cx, g, period_label).replace("\n", "\n   "))
+            continue
         print(f"\n■ {cx['name']} ({cx['naver_complex_no']}) 네이버 묶음 {r['naver_groups']}개 → 집 {len(j_all)}개 · 요청 {r['requests']}회 · {r['seconds']}초"
               f"{' · 첫 회차(저장만, 요약 1건 발송 예정)' if r['first'] else ''}")
         summ = area_summary(j_all, cx)
@@ -795,6 +1010,10 @@ def print_results(results, period_label):
         other = [x for x in j_all if not x["area"]]
         if other:
             print(f"\n  (설정 평형 밖 묶음 {len(other)}개: 전용 " + ", ".join(sorted({str(x['excl_area']) for x in other})) + ")")
+        dz = r.get("designated") or []
+        print(f"\n  {DESIGNATED_ICON} 지정가 알림이 갔을 매물 {len(dz)}건")
+        for g in dz:
+            print("   ---\n   " + designated_text(cx, g, period_label).replace("\n", "\n   "))
         alerts = r["to_alert"]
         print(f"\n  알림이 갔을 매물 {len(alerts)}건" + (" (첫 회차라 요약 1건으로 묶어 보냄)" if r["first"] and alerts else ""))
         for j in alerts:
@@ -829,6 +1048,56 @@ def test_alert():
     return 0 if ok else 1
 
 
+def test_designated():
+    """실제 매물 하나로 🚨 양식을 만들어 '[테스트]'를 붙여 1건 보낸다. 알림 이력(designated_alerts)에는 남기지 않는다."""
+    cfg = load_config()
+    period_label = (cfg.get("baselines", {}).get("period") or {}).get("label", "기준 기간")
+    baseline = _read_json(BASELINE_PATH, None)
+    pick = next(((c, a) for c in cfg.get("complexes", []) for a in c.get("areas", []) if designated_amount(a)), None)
+    if not pick:
+        c = next((c for c in cfg.get("complexes", []) if c.get("areas")), None)
+        if not c:
+            print("시험할 단지 없음")
+            return 1
+        pick = (c, c["areas"][-1])
+    cx, area = pick
+    con = connect()
+    try:
+        row = con.execute("SELECT rep_article_no, article_nos, dong, floor_text, floor, direction, price, tenant, tenant_check, low_floor, exposure_date "
+                          "FROM listings WHERE complex_key=? AND area_label=? AND active=1 ORDER BY price LIMIT 1",
+                          (cx["key"], str(area["label"]))).fetchone()
+    finally:
+        con.close()
+    if not row:
+        print("시험에 쓸 매물 없음")
+        return 1
+    g = {"rep_article_no": row[0], "article_nos": json.loads(row[1]), "dong": row[2], "floor_text": row[3] or "", "floor": row[4],
+         "direction": row[5], "price": row[6], "tenant": bool(row[7]), "check": bool(row[8]), "low": bool(row[9]), "exposure_date": row[10],
+         "area": area, "designated": designated_amount(area) or row[6], "d_reason": "new", "d_last": None,
+         "barea": _baseline_area(baseline, cx["key"], area["label"])}
+    text = designated_text(cx, g, period_label, test=True)
+    print(text)
+    ok = tg_send(text)
+    print("발송:", "성공" if ok else "실패")
+    return 0 if ok else 1
+
+
+def _lock(wait):
+    import fcntl
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    f = open(LOCK_PATH, "w")
+    end = time.time() + max(0, wait)
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.time() >= end:
+                f.close()
+                return None
+            time.sleep(5)
+
+
 def main():
     p = argparse.ArgumentParser(description="네이버 부동산 매매 매물 수집·판정·알림 (.venv-realestate 파이썬으로 실행)")
     p.add_argument("--once", action="store_true")
@@ -836,6 +1105,9 @@ def main():
     p.add_argument("--test-alert", dest="test_alert", action="store_true")
     p.add_argument("--complex-info", dest="complex_info", default=None)
     p.add_argument("--only", default=None)
+    p.add_argument("--targets", action="store_true")
+    p.add_argument("--wait-lock", dest="wait_lock", type=int, default=0)
+    p.add_argument("--test-designated", dest="test_designated", action="store_true")
     a = p.parse_args()
     if a.complex_info:
         if not re.fullmatch(r"\d{1,12}", a.complex_info):
@@ -851,18 +1123,19 @@ def main():
             return 1
     if a.test_alert:
         return test_alert()
+    if a.test_designated:
+        return test_designated()
     if a.once or a.dry_run:
         lock = None
+        if a.targets and not a.dry_run and not any(designated_view(c) for c in load_config().get("complexes", [])):
+            print("지정가가 있는 평형이 없음 — 네이버에 접속하지 않고 끝냄")
+            return 0
         if a.once:
-            import fcntl
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            lock = open(LOCK_PATH, "w")
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                print("다른 매물 수집이 진행 중 — 이번 실행은 건너뜀")
+            lock = _lock(a.wait_lock)
+            if lock is None:
+                print(f"다른 매물 수집이 진행 중 — 이번 실행은 건너뜀{f'({a.wait_lock}초 기다림)' if a.wait_lock else ''}")
                 return 4
-        code, results, period_label = run(dry=a.dry_run, only=a.only)
+        code, results, period_label = run(dry=a.dry_run, only=a.only, targets=a.targets)
         if a.dry_run:
             print_results(results, period_label)
         return code

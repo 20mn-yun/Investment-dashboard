@@ -49,7 +49,7 @@
 | `calendar_watchlist.json` | 캘린더 실적발표 종목 |
 | `disparity_config.json` | 이격도 설정 |
 | `indicators_manual.json` | 주요 지표 수동 입력값 |
-| `realestate_config.json` | 부동산 매물 추적 설정(후보 단지·평형·필터, 기준 기간, 할인율). 본보기는 `realestate_config.example.json` |
+| `realestate_config.json` | 부동산 매물 추적 설정(후보 단지·평형·필터·평형별 지정가, 기준 기간, 할인율). 본보기는 `realestate_config.example.json` |
 | `realestate_scan_config.json` | 부동산 후보 단지 스캔 조건(구·세대수·평형별 가격 범위). 본보기는 `realestate_scan_config.example.json` |
 | `realestate_scan_hidden.json` | 부동산 후보 표에서 숨긴 단지 목록(없으면 숨김 없음) |
 | `stock_notes/` | 종목별 "나의 판단" 원본 |
@@ -75,7 +75,7 @@ launchd 에서 Drive(`~/Library/CloudStorage`)를 쓰려면 시스템 설정 > �
 - 등록: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<이름>.plist`
 - plist 를 고친 뒤 반영: `launchctl bootout gui/$(id -u)/<라벨>` 후 다시 `bootstrap` (`kickstart` 로는 plist 변경이 반영되지 않음)
 - 확인: `launchctl list | grep com.yun`
-- 부동산 작업(`com.yun.realestate-trades`, `com.yun.realestate-listings`, `com.yun.realestate-kb`, `com.yun.realestate-scan`)은 `scripts/realestate_*_daily.sh`·`scripts/realestate_kb_weekly.sh`·`scripts/realestate_scan.sh` 를 부른다. 매물 쪽은 1번의 `.venv-realestate` 와 Google Chrome 이 있어야 하고, 로그인한 화면 세션(Aqua)에서만 돈다. 자세한 것은 `docs/REALESTATE.md`
+- 부동산 작업(`com.yun.realestate-trades`, `com.yun.realestate-listings`, `com.yun.realestate-targets`, `com.yun.realestate-kb`, `com.yun.realestate-scan`)은 `scripts/realestate_*_daily.sh`·`scripts/realestate_listings_targets.sh`·`scripts/realestate_kb_weekly.sh`·`scripts/realestate_scan.sh` 를 부른다. 매물 쪽은 1번의 `.venv-realestate` 와 Google Chrome 이 있어야 하고, 로그인한 화면 세션(Aqua)에서만 돈다. 자세한 것은 `docs/REALESTATE.md`
 
 ## 6. 전원·재부팅
 

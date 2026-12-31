@@ -5,6 +5,7 @@ realestate_listings.py 를 별도 프로세스로 부르고, 실거래 백필은
 """
 import json
 import os
+from decimal import Decimal, InvalidOperation
 import re
 import sqlite3
 import subprocess
@@ -27,6 +28,7 @@ SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_summary.json")
 LISTINGS_SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_listings_summary.json")
 KB_SUMMARY_PATH = os.path.join(CACHE_DIR, "realestate_kb_summary.json")
 MANUAL_RUNS_PATH = os.path.join(CACHE_DIR, "realestate_manual_runs.json")
+LISTINGS_LOCK_PATH = os.path.join(CACHE_DIR, "realestate_listings.lock")
 LOG_DIR = os.path.join(_BD, "logs")
 VENV_PY = os.path.join(_BD, ".venv-realestate", "bin", "python")
 LISTINGS_PY = os.path.join(_BD, "realestate_listings.py")
@@ -362,6 +364,43 @@ def _pick_areas(options, labels):
     return sorted_areas([{"label": by[x]["label"], "excl_min": by[x]["excl_min"], "excl_max": by[x]["excl_max"]} for x in dict.fromkeys(labels)])
 
 
+def parse_designated(v):
+    """지정가 입력(억, 소수 가능)을 숫자로. 빈 값은 None(지정가 없음). 잘못되면 TrackerError."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    if isinstance(v, bool):
+        raise TrackerError("지정가는 억 단위 숫자")
+    try:
+        d = Decimal(str(v).strip().replace(",", "").removesuffix("억").strip())
+    except InvalidOperation:
+        raise TrackerError("지정가는 억 단위 숫자(예: 18.75)")
+    if not d.is_finite() or d <= 0 or d >= 1000:
+        raise TrackerError("지정가는 0보다 크고 1000억보다 작아야 함")
+    if d.as_tuple().exponent < -4:
+        raise TrackerError("지정가는 만원 단위까지(소수 넷째 자리까지)")
+    return int(d) if d == d.to_integral_value() else float(d)
+
+
+def _apply_designated(areas, old_areas, designated):
+    """평형 목록에 지정가를 붙인다. designated 가 None 이면 기존 값을 그대로 옮긴다."""
+    old = {str(a.get("label")): a.get("designated_eok") for a in old_areas or [] if a.get("designated_eok") is not None}
+    labels = {str(a["label"]) for a in areas}
+    if designated is not None:
+        if not isinstance(designated, dict):
+            raise TrackerError("지정가 형식이 올바르지 않음")
+        bad = [str(k) for k in designated if str(k) not in labels]
+        if bad:
+            raise TrackerError(f"추적하지 않는 평형의 지정가: {', '.join(bad)}")
+        for k, v in designated.items():
+            old[str(k)] = parse_designated(v)
+    for a in areas:
+        a.pop("designated_eok", None)
+        v = old.get(str(a["label"]))
+        if v is not None:
+            a["designated_eok"] = v
+    return areas
+
+
 def _pick_molit(lawd, umd, names):
     names = [str(n) for n in (names or []) if str(n).strip()]
     if not names:
@@ -422,9 +461,12 @@ def update_complex(key, payload):
         cx = _find(cfg, key)
         if "filters" in payload:
             cx["filters"] = _clean_filters(payload.get("filters"))
+        old_areas = [dict(a) for a in cx.get("areas", [])]
         if "areas" in payload:
             opts = cx.get("area_options") or [dict(a, types=[]) for a in cx.get("areas", [])]
             cx["areas"] = _pick_areas(opts, payload.get("areas"))
+        if "areas" in payload or "designated" in payload:
+            cx["areas"] = _apply_designated(cx["areas"], old_areas, payload.get("designated"))
         if "molit_names" in payload:
             umd = cx.get("umd_cd")
             if not umd:
@@ -541,12 +583,32 @@ def start_kb(key):
     return _start_job(f"kb-{key}", [sys.executable, KB_PY, "--once", "--only", key], "realestate_kb_manual.log")
 
 
+def listings_busy():
+    """매물 수집 잠금(예약 회차·지정가 회차·지금 수집 공통)을 누가 잡고 있는가."""
+    import fcntl
+    if not os.path.exists(LISTINGS_LOCK_PATH):
+        return False
+    try:
+        f = open(LISTINGS_LOCK_PATH, "a")
+    except OSError:
+        return False
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    finally:
+        f.close()
+
+
 def manual_runs():
     d = _read_json(MANUAL_RUNS_PATH, {})
     used = d.get("count", 0) if d.get("date") == date.today().isoformat() else 0
     job = _job_state("listings-manual")
+    running = bool(job and job["running"])
     return {"used": used, "limit": MANUAL_LIMIT, "left": max(0, MANUAL_LIMIT - used),
-            "running": bool(job and job["running"]), "last": job}
+            "running": running, "busy": running or listings_busy(), "last": job}
 
 
 def collect_now(key):
@@ -556,6 +618,8 @@ def collect_now(key):
     m = manual_runs()
     if m["running"]:
         raise TrackerError("지금 수집이 이미 진행 중", 409)
+    if m["busy"]:
+        raise TrackerError("예약된 매물 수집이 진행 중 — 끝난 뒤 다시 눌러 주세요(횟수는 쓰지 않음)", 409)
     if m["left"] <= 0:
         raise TrackerError(f"오늘 수동 수집 {MANUAL_LIMIT}회를 다 썼음(매일 오후 6시에 자동 수집)", 429)
     started = _start_job("listings-manual", [VENV_PY, LISTINGS_PY, "--once", "--only", str(cx["naver_complex_no"])],
@@ -645,6 +709,7 @@ def tracker_payload(refresh=False):
             "address": cx.get("address"), "molit_names": cx.get("molit_names") or [],
             "molit_candidates": molit_candidates(cx["lawd_cd"], cx["umd_cd"]) if cx.get("umd_cd") and st["status"] == "ok" else None,
             "areas": [str(a.get("label")) for a in sorted_areas(cx.get("areas"))],
+            "designated": {str(a.get("label")): a["designated_eok"] for a in sorted_areas(cx.get("areas")) if a.get("designated_eok") is not None},
             "area_options": cx.get("area_options") or [dict(a, types=[]) for a in cx.get("areas", [])],
             "filters": cx.get("filters") or {"min_floor": None, "exclude_dongs": []},
             "trades_status": st, "listings_collected_at": lc.get("collected_at"), "added_at": cx.get("added_at"),

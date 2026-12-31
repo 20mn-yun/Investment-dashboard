@@ -7,7 +7,7 @@ cd "$BASE" || exit 1
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
 log "부동산 매물 시작"
-"$VPY" realestate_listings.py --once
+"$VPY" realestate_listings.py --once --wait-lock 900
 rc=$?
 log "매물 rc=$rc"
 

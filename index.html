@@ -1598,6 +1598,8 @@
         #tab-rtrack .rt-field input[type=text], #tab-rtrack .rt-field input[type=number] { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: var(--fs-md); }
         #tab-rtrack .rt-field input[type=number] { width: 5em; }
         #tab-rtrack .rt-field input.rt-kbno { width: 16em; max-width: 100%; }
+        #tab-rtrack .rt-dz-item { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; white-space: nowrap; }
+        #tab-rtrack .rt-field input.rt-dz { width: 6em; text-align: right; }
         #tab-rtrack .rt-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
         #tab-rtrack .rs-section { margin-top: 22px; border-top: 2px solid var(--border); padding-top: 14px; }
         #tab-rtrack .rs-title { font-size: var(--fs-base); font-weight: bold; color: var(--text); margin-bottom: 4px; }
@@ -4018,7 +4020,7 @@
     }
     function rtRenderManage() {
         const d = rtData, el = document.getElementById('rt-manage'), m = d.manual;
-        el.innerHTML = `<div class="rt-msg">지금 수집: 오늘 ${m.used}/${m.limit}회 사용${m.running ? ' · 수집 진행 중' : ''}${m.last && m.last.finished ? ` · 마지막 ${rtTime(m.last.finished)} (코드 ${m.last.rc})` : ''}</div>` +
+        el.innerHTML = `<div class="rt-msg">지금 수집: 오늘 ${m.used}/${m.limit}회 사용${m.running || m.busy ? ' · 수집 진행 중' : ''}${m.last && m.last.finished ? ` · 마지막 ${rtTime(m.last.finished)} (코드 ${m.last.rc})` : ''}</div>` +
             d.complexes.map((c, i) => {
                 const st = c.trades_status || {};
                 const checks = c.molit_candidates ? rtChecks('rt-mg-molit', rtMolitOpts(c.molit_candidates), c.molit_names) : '';
@@ -4035,13 +4037,16 @@
                     `<span class="rt-dim">매물 갱신 ${rtTime(c.listings_collected_at)}</span></div>` +
                     (c.molit_names.length ? '' : '<div class="rt-msg err">국토부 단지명이 없어 기준가를 계산하지 못합니다</div>') +
                     `<div class="rt-field"><span class="rt-lab">평형</span><span class="rt-val">${rtChecks('rt-mg-area', rtAreaOpts(c.area_options), c.areas)}</span></div>` +
+                    `<div class="rt-field"><span class="rt-lab">지정가</span><span class="rt-val">` +
+                    c.areas.map(a => `<span class="rt-dz-item">전용 ${mvEsc(a)}㎡ <input type="text" inputmode="decimal" class="rt-dz" data-label="${mvEsc(a)}" value="${(c.designated || {})[a] ?? ''}" placeholder="없음">억</span>`).join('') +
+                    `<span class="rt-dim">호가가 이 값 이하이면 🚨 알림(매일 10·14·18시 확인). 비우면 알림 없음</span></span></div>` +
                     `<div class="rt-field"><span class="rt-lab">국토부 단지명</span><span class="rt-val">${molit}</span></div>` +
                     `<div class="rt-field"><span class="rt-lab">KB 단지 번호</span><span class="rt-val"><input type="text" class="rt-kbno" value="${mvEsc(c.kb_complex_no || '')}" placeholder="번호 또는 kbland.kr/c/번호 주소">` +
                     (c.kb_url ? `<a href="${mvEsc(c.kb_url)}" target="_blank" rel="noopener">KB에서 보기</a>` : '') +
                     `<span class="rt-dim">${c.kb_job && c.kb_job.running ? 'KB시세 받는 중' : (c.kb_collected_at ? 'KB시세 ' + rtTime(c.kb_collected_at) : (c.kb_complex_no ? 'KB시세 아직 없음' : '비어 있으면 매주 금요일 수집 때 자동으로 찾음'))}</span></span></div>` +
                     rtFilterFields(c.filters) +
                     `<div class="rt-actions"><button class="rt-btn" onclick="rtSave(${i})">저장</button>` +
-                    `<button class="rt-btn" onclick="rtCollect(${i})"${m.left <= 0 || m.running ? ' disabled' : ''}>지금 수집 (남은 ${m.left}회)</button>` +
+                    `<button class="rt-btn" onclick="rtCollect(${i})"${m.left <= 0 || m.running || m.busy ? ' disabled' : ''}>지금 수집 (남은 ${m.left}회)</button>` +
                     `<button class="rt-btn danger" onclick="rtDelete(${i})">삭제</button><span class="rt-msg" id="rt-mg-msg-${i}"></span></div></div>`;
             }).join('');
     }
@@ -4049,6 +4054,14 @@
     async function rtSave(i) {
         const c = rtData.complexes[i], card = document.getElementById('rt-mg-' + i), body = { areas: rtPicked(card, 'rt-mg-area'), filters: rtReadFilters(card), kb_complex_no: card.querySelector('.rt-kbno').value.trim() };
         if (c.molit_candidates) body.molit_names = rtPicked(card, 'rt-mg-molit');
+        const dz = {};
+        for (const inp of card.querySelectorAll('input.rt-dz')) {
+            if (!body.areas.includes(inp.dataset.label)) continue;
+            const v = inp.value.trim().replace(/억$/, '').trim();
+            if (v !== '' && !(Number(v) > 0)) { rtCardMsg(i, `전용 ${inp.dataset.label}㎡ 지정가는 억 단위 숫자로 (예: 18.75)`, true); return; }
+            dz[inp.dataset.label] = v === '' ? null : v;
+        }
+        body.designated = dz;
         rtCardMsg(i, '저장하는 중...');
         try { await rtApi('PATCH', '/api/realestate/complexes/' + encodeURIComponent(c.key), body); await rtLoad(); }
         catch (e) { rtCardMsg(i, '저장 실패: ' + e.message, true); }
